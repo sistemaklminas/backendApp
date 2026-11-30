@@ -80,14 +80,12 @@ export interface Contract {
     createdAt: Timestamp;
     updatedAt: Timestamp;
     signedAt: Timestamp | null;
-    zapSignToken?: string;
     provider?: 'ZapSign' | null;
     providerToken?: string | null;
+    zapSignToken?: string | null;
     providerStatus?: string | null;
     signatureScenario?: ContractSignatureScenario | null;
     providerSigners?: ContractSignerState[];
-    signatureVersion?: number;
-    invalidatedProviderTokens?: string[];
     signatureVersion?: number;
     invalidatedProviderTokens?: string[];
     signedFileUrl?: string | null;
