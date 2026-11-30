@@ -86,6 +86,10 @@ export interface Contract {
     providerStatus?: string | null;
     signatureScenario?: ContractSignatureScenario | null;
     providerSigners?: ContractSignerState[];
+    signatureVersion?: number;
+    invalidatedProviderTokens?: string[];
+    signatureVersion?: number;
+    invalidatedProviderTokens?: string[];
     signedFileUrl?: string | null;
     signedFilePath?: string | null;
     signedFileSha256?: string | null;
@@ -114,6 +118,8 @@ export interface ContractAddendum {
         enrollmentFeeDifference?: number;
     };
     status: 'pending' | 'sent' | 'signed' | 'declined' | 'expired' | 'deleted';
+    signatureVersion?: number;
+    invalidatedProviderTokens?: string[];
     provider?: 'ZapSign' | null;
     providerToken?: string | null;
     signedFileUrl?: string | null;

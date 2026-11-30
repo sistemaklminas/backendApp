@@ -272,6 +272,9 @@ const buildSignerPayload = (
   };
 };
 
+const providerExternalId = (entityType: 'contract' | 'addendum', entityId: string, version?: number) =>
+  `${entityType}:${entityId}:v${version || 1}`;
+
 // --- FUNÇÃO HELPER ATUALIZADA ---
 // Agora usa renderToStream e o tipo correto para contractData
 const generatePdfAsBase64 = async (
@@ -531,11 +534,11 @@ export const sendContractForSignature = async (req: Request, res: Response) => {
         signerPhone,
         contractId,
         scenario,
-        `${process.env.FRONTEND_URL}/assinatura-sucesso?contractId=${contractId}`,
+        `${process.env.FRONTEND_URL}/contratos/${contractId}?signature=completed`,
       );
 
       const zapSignPayload = {
-        external_id: contractId,
+        external_id: providerExternalId('contract', contractId, contract.signatureVersion),
         name: `Contrato KL Minas - ${contractData.financialResponsible.name}`,
         base64_pdf: base64Pdf, // <<< CORRIGIDO: Adicionando o PDF ao payload
         signers: signerConfig.signers,
@@ -701,11 +704,11 @@ export const sendAddendumForSignature = async (req: Request, res: Response) => {
         signerPhone,
         addendumId,
         scenario,
-        `${process.env.FRONTEND_URL}/assinatura-sucesso?addendumId=${addendumId}`,
+        `${process.env.FRONTEND_URL}/contratos/${addendumData.contractId}?addendumId=${addendumId}&signature=completed`,
       );
 
       const zapSignPayload = {
-        external_id: `addendum:${addendumId}`,
+        external_id: providerExternalId('addendum', addendumId, addendum.signatureVersion),
         name: `Aditivo KL Minas - ${addendumData.financialResponsible.name}`,
         base64_pdf: base64Pdf,
         signers: signerConfig.signers,
@@ -885,7 +888,7 @@ export const uploadSignedContractFile = async (req: Request, res: Response) => {
       normalizePhone(responsible.phone),
       contractId,
       'school_only_after_parent_signed',
-      `${process.env.FRONTEND_URL}/assinatura-sucesso?contractId=${contractId}`,
+      `${process.env.FRONTEND_URL}/contratos/${contractId}?signature=completed`,
     );
 
     const created = await createZapSignDocumentFromUploadedPdf({
@@ -978,7 +981,7 @@ export const uploadSignedAddendumFile = async (req: Request, res: Response) => {
       normalizePhone(responsible.phone),
       addendumId,
       'school_only_after_parent_signed',
-      `${process.env.FRONTEND_URL}/assinatura-sucesso?addendumId=${addendumId}`,
+      `${process.env.FRONTEND_URL}/contratos/${addendum.contractId}?addendumId=${addendumId}&signature=completed`,
     );
 
     const created = await createZapSignDocumentFromUploadedPdf({
@@ -1139,8 +1142,15 @@ export const zapSignWebhookHandler = async (req: Request, res: Response) => {
   }
 
   try {
-    const isAddendum = externalId.startsWith('addendum:');
-    const entityId = isAddendum ? externalId.replace('addendum:', '') : externalId;
+    const versionedMatch = externalId.match(/^(contract|addendum):(.+):v(\d+)$/);
+    const isAddendum = versionedMatch
+      ? versionedMatch[1] === 'addendum'
+      : externalId.startsWith('addendum:');
+    const entityId = versionedMatch
+      ? versionedMatch[2]
+      : isAddendum
+        ? externalId.replace('addendum:', '')
+        : externalId;
     const ref = isAddendum
       ? db.collection('contractAddendums').doc(entityId)
       : db.collection('contracts').doc(entityId);
@@ -1151,10 +1161,22 @@ export const zapSignWebhookHandler = async (req: Request, res: Response) => {
     }
 
     const current = snapshot.data() as Contract | ContractAddendum;
+    const eventVersion = versionedMatch ? Number(versionedMatch[3]) : null;
+    if (
+      (current.signatureVersion || 1) !== (eventVersion || 1) ||
+      (!versionedMatch && (current.signatureVersion || 1) > 1)
+    ) {
+      console.warn(`[ZapSign][webhook] versão obsoleta ignorada. external_id=${externalId}`);
+      return res.sendStatus(200);
+    }
     const providerToken = String(
       docPayload?.token || docPayload?.doc_token || docPayload?.id || '',
     );
-    if (current.zapSignToken && providerToken && current.zapSignToken !== providerToken) {
+    if (
+      providerToken &&
+      ((current.zapSignToken && current.zapSignToken !== providerToken) ||
+        current.invalidatedProviderTokens?.includes(providerToken))
+    ) {
       console.warn(`[ZapSign][webhook] token divergente. external_id=${externalId}`);
       return res.sendStatus(200);
     }
