@@ -2,21 +2,9 @@
 
 import express from 'express';
 import cors from 'cors';
-import * as admin from 'firebase-admin';
 import 'dotenv/config'; // Carrega as variáveis de ambiente do .env
 import * as dotenv from 'dotenv';
 dotenv.config()
-
-// --- 1. INICIALIZAÇÃO DO FIREBASE ADMIN ---
-// Pegue este JSON do seu console do Firebase:
-// Project Settings > Service accounts > Generate new private key
-// Salve-o como 'firebase-service-account.json' na pasta 'backend'
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const serviceAccount = require('../firebase-service-account.json');
-
-admin.initializeApp({
-    credential: admin.credential.cert(serviceAccount),
-});
 
 // Importe as novas rotas
 import userRoutes from './routes/userRoutes';

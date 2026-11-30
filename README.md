@@ -73,10 +73,7 @@ Principais variáveis lidas no código:
 
 ### Fluxo de assinatura ZapSign
 
-O backend implementa dois cenários, sem assinatura automática:
-
-1. `both_sign`: cria um único documento com o responsável financeiro e a escola como signatários. O documento só passa para `signed` quando a ZapSign enviar o evento `doc_signed` com status final `signed`.
-2. `school_only_after_parent_signed`: recebe um PDF que já foi assinado pelo responsável fora da ZapSign, cria um novo documento com apenas a escola como signatária e só libera o PDF final depois da assinatura da escola.
+O backend implementa o fluxo `both_sign`, sem assinatura automática: cria um único documento com o responsável financeiro e a escola como signatários. O documento só passa para `signed` quando a ZapSign enviar o evento `doc_signed` com status final `signed`.
 
 O webhook deve ser configurado na ZapSign apontando para `/api/contracts/webhook`, com um cabeçalho customizado cujo nome e valor sejam iguais a `ZAPSIGN_WEBHOOK_SECRET_HEADER` e `ZAPSIGN_WEBHOOK_SECRET`. O backend valida também se o evento pertence ao mesmo ambiente (`sandbox` ou produção).
 
