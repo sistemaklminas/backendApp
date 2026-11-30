@@ -146,6 +146,22 @@ const getSignedFileUrlFromZapSign = async (docToken: string): Promise<string | n
   return response.data?.signed_file || null;
 };
 
+const removeObsoleteProviderDocument = async (docToken: string) => {
+  try {
+    await axios.delete(`${ZAPSIGN_BASE_URL}/docs/${docToken}/`, {
+      headers: getZapSignHeaders(),
+    });
+    console.log(`[ZapSign] versão obsoleta removida da interface: ${docToken}`);
+    return true;
+  } catch (error: any) {
+    console.error(
+      `[ZapSign] não foi possível remover versão obsoleta ${docToken}:`,
+      error.response?.data || error.message,
+    );
+    return false;
+  }
+};
+
 const extractSignerUrl = (
   docPayload: any,
   targetEmail?: string | null,
@@ -518,6 +534,10 @@ export const sendContractForSignature = async (req: Request, res: Response) => {
         `Iniciando novo documento no ZapSign para o contrato ${contractId}...`,
       );
 
+      for (const obsoleteToken of contract.invalidatedProviderTokens || []) {
+        await removeObsoleteProviderDocument(obsoleteToken);
+      }
+
       const contractData = await getContractSessionData(contractId);
       const base64Pdf = await generatePdfAsBase64(contractData);
       const signerPhone = getResponsiblePhoneDigits(
@@ -687,6 +707,10 @@ export const sendAddendumForSignature = async (req: Request, res: Response) => {
       console.log(
         `Iniciando novo documento no ZapSign para o aditivo ${addendumId}...`,
       );
+
+      for (const obsoleteToken of addendum.invalidatedProviderTokens || []) {
+        await removeObsoleteProviderDocument(obsoleteToken);
+      }
 
       const addendumData = await getAddendumSessionData(addendumId);
       const base64Pdf = await generateAddendumPdfAsBase64(addendumData);
