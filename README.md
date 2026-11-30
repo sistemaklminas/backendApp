@@ -63,11 +63,22 @@ Principais variáveis lidas no código:
 - `ZAPSIGN_MODE` / `ZAPSIGN_ENV`
 - `ZAPSIGN_PARENT_SIGNATURE_ANCHOR`
 - `ZAPSIGN_SCHOOL_SIGNATURE_ANCHOR`
-- `ZAPSIGN_SCHOOL_AS_SIGNER`
 - `ZAPSIGN_SCHOOL_SIGNER_NAME`
 - `ZAPSIGN_SCHOOL_SIGNER_EMAIL`
 - `ZAPSIGN_SCHOOL_SIGNER_PHONE`
 - `ZAPSIGN_DEBUG_LOG_FULL_TOKEN`
+- `ZAPSIGN_WEBHOOK_SECRET`
+- `ZAPSIGN_WEBHOOK_SECRET_HEADER`
+- `FIREBASE_STORAGE_BUCKET` (recomendado para arquivar o PDF assinado; sem ele a URL temporária da ZapSign é usada)
+
+### Fluxo de assinatura ZapSign
+
+O backend implementa dois cenários, sem assinatura automática:
+
+1. `both_sign`: cria um único documento com o responsável financeiro e a escola como signatários. O documento só passa para `signed` quando a ZapSign enviar o evento `doc_signed` com status final `signed`.
+2. `school_only_after_parent_signed`: recebe um PDF que já foi assinado pelo responsável fora da ZapSign, cria um novo documento com apenas a escola como signatária e só libera o PDF final depois da assinatura da escola.
+
+O webhook deve ser configurado na ZapSign apontando para `/api/contracts/webhook`, com um cabeçalho customizado cujo nome e valor sejam iguais a `ZAPSIGN_WEBHOOK_SECRET_HEADER` e `ZAPSIGN_WEBHOOK_SECRET`. O backend valida também se o evento pertence ao mesmo ambiente (`sandbox` ou produção).
 
 ## 5. Arquivo de serviço Firebase Admin
 

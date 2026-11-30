@@ -3,13 +3,23 @@
 
 import { Request, Response } from 'express';
 import axios from 'axios';
+import crypto from 'crypto';
+import type { DocumentReference } from 'firebase-admin/firestore';
 // --- MUDANÇA NA IMPORTAÇÃO ---
 import { renderToStream } from '@react-pdf/renderer';
 import { ContractPDFDocument } from '../lib/pdf/ContractPDFDocument';
 import { AddendumPDFDocument } from '../lib/pdf/AddendumPDFDocument';
 import { getContractSessionData, getAddendumSessionData } from '../lib/firestoreApi';
-import { db } from '../lib/firebaseAdmin';
-import { Contract, ContractAddendum, ContractSessionData, AddendumSessionData } from '../types'; // <<< Importar o tipo
+import { admin, db } from '../lib/firebaseAdmin';
+import {
+  Contract,
+  ContractAddendum,
+  ContractSessionData,
+  AddendumSessionData,
+  ContractSignatureScenario,
+  ContractSignerRole,
+  ContractSignerState,
+} from '../types';
 
 const ZAPSIGN_ENV = String(
   process.env.ZAPSIGN_ENV || process.env.ZAPSIGN_MODE || 'production'
@@ -20,10 +30,10 @@ const ZAPSIGN_BASE_URL =
     ? 'https://sandbox.api.zapsign.com.br/api/v1'
     : 'https://api.zapsign.com.br/api/v1');
 const ZAPSIGN_API_TOKEN =
-  process.env.ZAPSIGN_API_TOKEN ||
   (ZAPSIGN_ENV === 'sandbox'
     ? process.env.ZAPSIGN_API_TOKEN_SANDBOX
     : process.env.ZAPSIGN_API_TOKEN_PRODUCTION) ||
+  process.env.ZAPSIGN_API_TOKEN ||
   process.env.VITE_ZAPSIGN_API_TOKEN;
 
 const normalizePhone = (value: string | undefined | null) =>
@@ -33,9 +43,6 @@ const ZAPSIGN_PARENT_SIGNATURE_ANCHOR =
   process.env.ZAPSIGN_PARENT_SIGNATURE_ANCHOR || '<<signer_parent>>';
 const ZAPSIGN_SCHOOL_SIGNATURE_ANCHOR =
   process.env.ZAPSIGN_SCHOOL_SIGNATURE_ANCHOR || '<<signer_school>>';
-const ZAPSIGN_SCHOOL_AS_SIGNER =
-  String(process.env.ZAPSIGN_SCHOOL_AS_SIGNER || 'false').toLowerCase() ===
-  'true';
 const ZAPSIGN_SCHOOL_SIGNER_NAME =
   process.env.ZAPSIGN_SCHOOL_SIGNER_NAME || 'KL Minas Esportes LTDA';
 const ZAPSIGN_SCHOOL_SIGNER_EMAIL =
@@ -46,6 +53,11 @@ const ZAPSIGN_SCHOOL_SIGNER_PHONE = normalizePhone(
 const ZAPSIGN_DEBUG_LOG_FULL_TOKEN =
   String(process.env.ZAPSIGN_DEBUG_LOG_FULL_TOKEN || 'false').toLowerCase() ===
   'true';
+const ZAPSIGN_WEBHOOK_SECRET = process.env.ZAPSIGN_WEBHOOK_SECRET || '';
+const ZAPSIGN_WEBHOOK_SECRET_HEADER =
+  process.env.ZAPSIGN_WEBHOOK_SECRET_HEADER || 'x-zapsign-webhook-secret';
+const FIREBASE_STORAGE_BUCKET =
+  process.env.FIREBASE_STORAGE_BUCKET || process.env.STORAGE_BUCKET || '';
 
 const getZapSignHeaders = () => {
   if (!ZAPSIGN_API_TOKEN) {
@@ -66,7 +78,7 @@ const getSafeTokenForLog = () => {
 const logZapSignRuntime = (scope: 'contract' | 'addendum', id: string) => {
   console.log(
     `[ZapSign][${scope}:${id}] env=${ZAPSIGN_ENV} base=${ZAPSIGN_BASE_URL} token=${getSafeTokenForLog()} mode=${
-      ZAPSIGN_SCHOOL_AS_SIGNER ? 'school_as_signer' : 'auto_sign'
+      'manual_school_signature'
     }`,
   );
   console.log(
@@ -128,7 +140,7 @@ const canUserAccessResponsible = async (uid: string, financialResponsibleId: str
 
 const getSignedFileUrlFromZapSign = async (docToken: string): Promise<string | null> => {
   const response = await axios.get(
-    `${ZAPSIGN_BASE_URL}/docs/${docToken}`,
+    `${ZAPSIGN_BASE_URL}/docs/${docToken}/`,
     { headers: getZapSignHeaders() }
   );
   return response.data?.signed_file || null;
@@ -153,57 +165,110 @@ const extractSignerUrl = (
   return firstWithUrl?.sign_url ? String(firstWithUrl.sign_url) : null;
 };
 
+const extractSigner = (docPayload: any, targetEmail?: string | null) => {
+  const signers = Array.isArray(docPayload?.signers) ? docPayload.signers : [];
+  const email = String(targetEmail || '').trim().toLowerCase();
+  return (
+    signers.find(
+      (s: any) => email && String(s?.email || '').trim().toLowerCase() === email,
+    ) || null
+  );
+};
+
+const parseSignatureScenario = (value: unknown): ContractSignatureScenario => {
+  if (value === 'school_only_after_parent_signed') {
+    return 'school_only_after_parent_signed';
+  }
+  return 'both_sign';
+};
+
+const providerSignerRole = (signer: any): ContractSignerRole => {
+  const externalId = String(signer?.external_id || '').toLowerCase();
+  if (externalId.includes('school')) return 'school';
+  return 'parent';
+};
+
+const mapProviderSigners = (docPayload: any): ContractSignerState[] => {
+  const signers = Array.isArray(docPayload?.signers) ? docPayload.signers : [];
+  return signers.map((signer: any) => ({
+    role: providerSignerRole(signer),
+    providerToken: signer?.token || null,
+    name: String(signer?.name || ''),
+    email: signer?.email || null,
+    status: ['new', 'viewed', 'signed', 'refused'].includes(signer?.status)
+      ? signer.status
+      : 'unknown',
+    signedAt: signer?.signed_at ? new Date(signer.signed_at) : null,
+    lastViewedAt: signer?.last_view_at ? new Date(signer.last_view_at) : null,
+  }));
+};
+
+const providerEventDate = (payload: any): Date => {
+  const candidates = [
+    payload?.last_update_at,
+    payload?.signer_who_signed?.signed_at,
+    payload?.created_at,
+  ];
+  const candidate = candidates.find((value) => value);
+  const parsed = candidate ? new Date(candidate) : new Date();
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+};
+
+const getProviderSignerUrl = (docPayload: any, role: ContractSignerRole) => {
+  const targetEmail = role === 'school' ? ZAPSIGN_SCHOOL_SIGNER_EMAIL : null;
+  const signer = targetEmail ? extractSigner(docPayload, targetEmail) : null;
+  return signer?.sign_url ? String(signer.sign_url) : null;
+};
+
+const buildProviderSignerStates = (docPayload: any): ContractSignerState[] =>
+  mapProviderSigners(docPayload);
+
 const buildSignerPayload = (
   responsible: any,
   signerPhone: string,
-  initiator: 'ADMIN' | 'PARENT',
+  contractId: string,
+  scenario: ContractSignatureScenario,
   redirectAfterSign: string,
 ) => {
-  const signers: any[] = [
-    {
+  if (!ZAPSIGN_SCHOOL_SIGNER_EMAIL) {
+    throw new Error(
+      'ZAPSIGN_SCHOOL_SIGNER_EMAIL não configurado. Cadastre o e-mail do usuário da escola na ZapSign.',
+    );
+  }
+
+  const signers: any[] = [];
+
+  if (scenario === 'both_sign') {
+    signers.push({
       name: responsible.name,
-      email: responsible.email,
+      email: responsible.email || '',
       phone_country: '55',
       phone_number: signerPhone,
-      auth_mode: 'assinatura_tela',
+      auth_mode: 'assinaturaTela',
+      external_id: `parent:${contractId}`,
       signature_placement: ZAPSIGN_PARENT_SIGNATURE_ANCHOR,
-      position_x: '20',
-      position_y: '85',
-      position_page: -1,
-      redirect_after_sign: redirectAfterSign,
-      get_sign_url: initiator === 'PARENT',
-    },
-  ];
-
-  // Modo opcional: escola como signatário explícito para aparecer como 2/2.
-  // Exige ação de assinatura da escola no fluxo atual da ZapSign.
-  if (ZAPSIGN_SCHOOL_AS_SIGNER && ZAPSIGN_SCHOOL_SIGNER_EMAIL) {
-    signers.push({
-      name: ZAPSIGN_SCHOOL_SIGNER_NAME,
-      email: ZAPSIGN_SCHOOL_SIGNER_EMAIL,
-      phone_country: '55',
-      phone_number: ZAPSIGN_SCHOOL_SIGNER_PHONE || undefined,
-      auth_mode: 'assinatura_tela',
-      signature_placement: ZAPSIGN_SCHOOL_SIGNATURE_ANCHOR,
-      position_x: '65',
-      position_y: '85',
-      position_page: -1,
-      get_sign_url: false,
+      redirect_link: redirectAfterSign,
       send_automatic_email: false,
+      send_automatic_whatsapp: false,
     });
   }
 
+  signers.push({
+    name: ZAPSIGN_SCHOOL_SIGNER_NAME,
+    email: ZAPSIGN_SCHOOL_SIGNER_EMAIL,
+    phone_country: '55',
+    phone_number: ZAPSIGN_SCHOOL_SIGNER_PHONE,
+    auth_mode: 'assinaturaTela',
+    external_id: `school:${contractId}`,
+    signature_placement: ZAPSIGN_SCHOOL_SIGNATURE_ANCHOR,
+    redirect_link: redirectAfterSign,
+    send_automatic_email: false,
+    send_automatic_whatsapp: false,
+  });
+
   return {
     signers,
-    auto_sign: ZAPSIGN_SCHOOL_AS_SIGNER
-      ? undefined
-      : {
-          enabled: true,
-          signature_placement: ZAPSIGN_SCHOOL_SIGNATURE_ANCHOR,
-          position_x: '65',
-          position_y: '85',
-          position_page: -1,
-        },
+    signature_order_active: false,
   };
 };
 
@@ -240,19 +305,175 @@ const generateAddendumPdfAsBase64 = async (
   return Buffer.concat(chunks).toString('base64');
 };
 
+const archiveSignedFile = async (
+  signedFileUrl: string | null | undefined,
+  entityType: 'contract' | 'addendum',
+  entityId: string,
+  providerToken: string,
+) => {
+  if (!signedFileUrl || !FIREBASE_STORAGE_BUCKET) {
+    if (!FIREBASE_STORAGE_BUCKET) {
+      console.warn(
+        '[ZapSign][archive] FIREBASE_STORAGE_BUCKET ausente; o sistema usará a URL temporária do provedor.',
+      );
+    }
+    return null;
+  }
+
+  const response = await axios.get<ArrayBuffer>(signedFileUrl, {
+    responseType: 'arraybuffer',
+    timeout: 30_000,
+  });
+  const buffer = Buffer.from(response.data);
+  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  const storagePath = `contracts/${entityType}/${entityId}/signed-${providerToken}.pdf`;
+  const file = admin.storage().bucket(FIREBASE_STORAGE_BUCKET).file(storagePath);
+  await file.save(buffer, {
+    resumable: false,
+    metadata: {
+      contentType: 'application/pdf',
+      metadata: {
+        provider: 'ZapSign',
+        providerToken,
+        entityType,
+        entityId,
+        sha256,
+      },
+    },
+  });
+
+  return {
+    storagePath,
+    sha256,
+    size: buffer.length,
+  };
+};
+
+const getArchivedSignedFileUrl = async (storagePath: string) => {
+  if (!FIREBASE_STORAGE_BUCKET) return null;
+  const [url] = await admin
+    .storage()
+    .bucket(FIREBASE_STORAGE_BUCKET)
+    .file(storagePath)
+    .getSignedUrl({
+      action: 'read',
+      expires: Date.now() + 5 * 60 * 1000,
+    });
+  return url;
+};
+
+const resolveSignedFileUrl = async (
+  record: Contract | ContractAddendum,
+  ref: DocumentReference,
+  entityType: 'contract' | 'addendum',
+  entityId: string,
+) => {
+  if (record.signedFilePath) {
+    try {
+      const archivedUrl = await getArchivedSignedFileUrl(record.signedFilePath);
+      if (archivedUrl) return archivedUrl;
+    } catch (error: any) {
+      console.error('[ZapSign][archive] arquivo próprio indisponível:', error.message);
+    }
+  }
+
+  if (!record.zapSignToken) return null;
+  const providerUrl = await getSignedFileUrlFromZapSign(record.zapSignToken);
+  if (!providerUrl) return null;
+
+  try {
+    const archive = await archiveSignedFile(
+      providerUrl,
+      entityType,
+      entityId,
+      record.zapSignToken,
+    );
+    if (archive) {
+      await ref.update({
+        signedFileUrl: providerUrl,
+        signedFileUrlFetchedAt: new Date(),
+        signedFilePath: archive.storagePath,
+        signedFileSha256: archive.sha256,
+        signedFileSize: archive.size,
+      });
+      return getArchivedSignedFileUrl(archive.storagePath);
+    }
+  } catch (error: any) {
+    console.error('[ZapSign][archive] falha ao guardar PDF sob demanda:', error.message);
+  }
+
+  await ref.update({
+    signedFileUrl: providerUrl,
+    signedFileUrlFetchedAt: new Date(),
+  });
+  return providerUrl;
+};
+
+const canSendSignatureRequest = async (
+  req: Request,
+  financialResponsibleId: string,
+  initiator: unknown,
+) => {
+  const requesterUid = req.user?.uid;
+  if (!requesterUid) return false;
+  const profile = await getUserProfileByUid(requesterUid);
+  if (!profile) return false;
+  if (initiator === 'ADMIN') return canManageContractsByRole(profile.role);
+  if (initiator === 'PARENT' && profile.role === 'user') {
+    return canUserAccessResponsible(requesterUid, financialResponsibleId);
+  }
+  return false;
+};
+
+const claimProviderCreation = async (
+  ref: DocumentReference,
+  expectedStatus: 'pending',
+) => {
+  return db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists) return false;
+    const data = snapshot.data() as any;
+    if (data.status !== expectedStatus) return false;
+    const lockValue = data.signatureCreationInProgressAt;
+    const lockDate = lockValue?.toDate
+      ? lockValue.toDate()
+      : lockValue
+        ? new Date(lockValue)
+        : null;
+    if (lockDate && Date.now() - lockDate.getTime() < 5 * 60 * 1000) {
+      return false;
+    }
+    transaction.update(ref, { signatureCreationInProgressAt: new Date() });
+    return true;
+  });
+};
+
+const signerUrlForInitiator = (docPayload: any, initiator: 'ADMIN' | 'PARENT') => {
+  if (initiator === 'ADMIN') {
+    return extractSignerUrl(docPayload, ZAPSIGN_SCHOOL_SIGNER_EMAIL);
+  }
+  const signers = Array.isArray(docPayload?.signers) ? docPayload.signers : [];
+  const parent = signers.find((signer: any) =>
+    String(signer?.external_id || '').toLowerCase().startsWith('parent:'),
+  );
+  return parent?.sign_url ? String(parent.sign_url) : null;
+};
+
 export const sendContractForSignature = async (req: Request, res: Response) => {
   // O erro sobre 'req.user' é resolvido se não usarmos a variável.
   // Se precisássemos dela, faríamos: if (!req.user) { return res.status(401).json(...) }
   // const userId = req.user.uid; // <<< REMOVIDO, pois não era usado.
 
   const { contractId, initiator } = req.body;
+  const scenario = parseSignatureScenario(req.body?.scenario);
 
-  if (!contractId || !initiator) {
+  if (!contractId || !['ADMIN', 'PARENT'].includes(initiator)) {
     return res
       .status(400)
       .json({ error: 'contractId e initiator são obrigatórios.' });
   }
 
+  let creationLockRef: DocumentReference | null = null;
   try {
     logZapSignRuntime('contract', contractId);
     // --- PASSO 1: BUSCAR O CONTRATO E SEU STATUS ATUAL ---
@@ -263,6 +484,10 @@ export const sendContractForSignature = async (req: Request, res: Response) => {
     }
     const contract = contractDoc.data() as Contract; // 'Contract' tem o status e o zapSignToken
 
+    if (!(await canSendSignatureRequest(req, contract.financialResponsibleId, initiator))) {
+      return res.status(403).json({ error: 'Você não tem permissão para operar este contrato.' });
+    }
+
     // Se o contrato já está assinado, não há nada a fazer.
     if (contract.status === 'signed') {
       return res
@@ -270,10 +495,22 @@ export const sendContractForSignature = async (req: Request, res: Response) => {
         .json({ error: 'Este contrato já foi finalizado.' });
     }
 
+    if (['declined', 'expired', 'deleted'].includes(contract.status)) {
+      return res.status(409).json({
+        error: 'Este contrato possui um estado final no provedor. Gere uma nova versão antes de reenviar.',
+      });
+    }
+
     // --- PASSO 2: A LÓGICA DE DIFERENCIAÇÃO ---
 
     // CASO A: O contrato nunca foi enviado ao ZapSign ('pending')
     if (contract.status === 'pending') {
+      if (!(await claimProviderCreation(contractRef, 'pending'))) {
+        return res.status(409).json({
+          error: 'A criação deste documento já está em andamento. Aguarde alguns segundos e tente novamente.',
+        });
+      }
+      creationLockRef = contractRef;
       console.log(
         `Iniciando novo documento no ZapSign para o contrato ${contractId}...`,
       );
@@ -292,7 +529,8 @@ export const sendContractForSignature = async (req: Request, res: Response) => {
       const signerConfig = buildSignerPayload(
         contractData.financialResponsible,
         signerPhone,
-        initiator,
+        contractId,
+        scenario,
         `${process.env.FRONTEND_URL}/assinatura-sucesso?contractId=${contractId}`,
       );
 
@@ -300,8 +538,13 @@ export const sendContractForSignature = async (req: Request, res: Response) => {
         external_id: contractId,
         name: `Contrato KL Minas - ${contractData.financialResponsible.name}`,
         base64_pdf: base64Pdf, // <<< CORRIGIDO: Adicionando o PDF ao payload
-        auto_sign: signerConfig.auto_sign,
         signers: signerConfig.signers,
+        signature_order_active: signerConfig.signature_order_active,
+        metadata: [
+          { key: 'kl_entity_type', value: 'contract' },
+          { key: 'kl_entity_id', value: contractId },
+          { key: 'kl_signature_scenario', value: scenario },
+        ],
       };
 
       const response = await axios.post(
@@ -319,36 +562,37 @@ export const sendContractForSignature = async (req: Request, res: Response) => {
       // ATUALIZA O STATUS E SALVA O TOKEN DO ZAPSIGN
       await contractRef.update({
         status: 'sent_to_signature',
+        provider: 'ZapSign',
         zapSignToken: zapSignDocToken,
+        providerToken: zapSignDocToken,
+        providerStatus: response.data?.status || 'pending',
+        signatureScenario: scenario,
+        providerSigners: buildProviderSignerStates(response.data),
+        signedFileUrl: null,
+        signedFilePath: null,
+        signedFileSha256: null,
+        signedFileSize: null,
+        signedFileUrlFetchedAt: null,
+        declinedReason: null,
+        signatureCreationInProgressAt: null,
         sentToSignatureAt: new Date(),
+        sentAt: new Date(),
       });
 
-      let signUrl: string | null = null;
-      if (initiator === 'PARENT') {
-        signUrl = extractSignerUrl(
-          response.data,
-          contractData.financialResponsible.email,
+      let signUrl = signerUrlForInitiator(response.data, initiator);
+      if (!signUrl && zapSignDocToken) {
+        const docResponse = await axios.get(
+          `${ZAPSIGN_BASE_URL}/docs/${zapSignDocToken}/`,
+          { headers: getZapSignHeaders() },
         );
-        if (!signUrl && zapSignDocToken) {
-          const docResponse = await axios.get(
-            `${ZAPSIGN_BASE_URL}/docs/${zapSignDocToken}`,
-            { headers: getZapSignHeaders() },
-          );
-          signUrl = extractSignerUrl(
-            docResponse.data,
-            contractData.financialResponsible.email,
-          );
-        }
-        console.log(
-          `[ZapSign][contract:${contractId}] sign_url ${
-            signUrl ? 'obtida' : 'não encontrada'
-          } para initiator=PARENT`,
-        );
+        signUrl = signerUrlForInitiator(docResponse.data, initiator);
       }
       return res.status(200).json({
         success: true,
         message: 'Documento criado e enviado.',
         sign_url: signUrl,
+        school_sign_url: initiator === 'ADMIN' ? signUrl : null,
+        scenario,
       });
     }
 
@@ -358,45 +602,33 @@ export const sendContractForSignature = async (req: Request, res: Response) => {
         `Documento para o contrato ${contractId} já existe. Usando token: ${contract.zapSignToken}`,
       );
 
-      // Se o admin está agindo, ele quer reenviar o lembrete.
-      if (initiator === 'ADMIN') {
-        // A API do ZapSign tem um endpoint para reenviar notificações.
-        // POST /api/v1/docs/{token}/resend-email-or-sms
-        await axios.post(
-          `${ZAPSIGN_BASE_URL}/docs/${contract.zapSignToken}/resend-email-or-sms`,
-          {},
-          {
-            headers: getZapSignHeaders(),
-          },
-        );
-        return res
-          .status(200)
-          .json({ success: true, message: 'Lembrete reenviado com sucesso.' });
-      }
-
-      // Se o pai está agindo, ele quer o link para assinar.
-      if (initiator === 'PARENT') {
-        // A API do ZapSign permite buscar os dados de um documento, incluindo as URLs de assinatura.
-        // GET /api/v1/docs/{token}
-        const response = await axios.get(
-          `${ZAPSIGN_BASE_URL}/docs/${contract.zapSignToken}`,
-          {
-            headers: getZapSignHeaders(),
-          },
-        );
-        const signUrl = extractSignerUrl(response.data);
-        console.log(
-          `[ZapSign][contract:${contractId}] sign_url ${
-            signUrl ? 'obtida' : 'não encontrada'
-          } no fluxo sent_to_signature`,
-        );
-        return res.status(200).json({ success: true, sign_url: signUrl });
-      }
+      const response = await axios.get(
+        `${ZAPSIGN_BASE_URL}/docs/${contract.zapSignToken}/`,
+        { headers: getZapSignHeaders() },
+      );
+      const signUrl = signerUrlForInitiator(response.data, initiator);
+      await contractRef.update({
+        providerStatus: response.data?.status || contract.providerStatus || 'pending',
+        providerSigners: buildProviderSignerStates(response.data),
+        providerLastEventAt: providerEventDate(response.data),
+      });
+      return res.status(200).json({
+        success: true,
+        message: initiator === 'ADMIN'
+          ? 'Link de assinatura da escola obtido.'
+          : 'Link de assinatura do responsável obtido.',
+        sign_url: signUrl,
+        school_sign_url: initiator === 'ADMIN' ? signUrl : null,
+        scenario: contract.signatureScenario || scenario,
+      });
     }
 
     // Se chegar aqui, algo está errado com o status.
     return res.status(500).json({ error: 'Estado do contrato inválido.' });
   } catch (error: any) {
+    if (creationLockRef) {
+      await creationLockRef.update({ signatureCreationInProgressAt: null }).catch(() => undefined);
+    }
     // Captura e loga o erro de forma mais detalhada
     console.error(
       'Erro ao enviar para ZapSign:',
@@ -408,13 +640,15 @@ export const sendContractForSignature = async (req: Request, res: Response) => {
 
 export const sendAddendumForSignature = async (req: Request, res: Response) => {
   const { addendumId, initiator } = req.body;
+  const scenario = parseSignatureScenario(req.body?.scenario);
 
-  if (!addendumId || !initiator) {
+  if (!addendumId || !['ADMIN', 'PARENT'].includes(initiator)) {
     return res
       .status(400)
       .json({ error: 'addendumId e initiator são obrigatórios.' });
   }
 
+  let creationLockRef: DocumentReference | null = null;
   try {
     logZapSignRuntime('addendum', addendumId);
     const addendumRef = db.collection('contractAddendums').doc(addendumId);
@@ -424,13 +658,29 @@ export const sendAddendumForSignature = async (req: Request, res: Response) => {
     }
     const addendum = addendumDoc.data() as ContractAddendum;
 
+    if (!(await canSendSignatureRequest(req, addendum.financialResponsibleId, initiator))) {
+      return res.status(403).json({ error: 'Você não tem permissão para operar este aditivo.' });
+    }
+
     if (addendum.status === 'signed') {
       return res
         .status(400)
         .json({ error: 'Este aditivo já foi finalizado.' });
     }
 
+    if (['declined', 'expired', 'deleted'].includes(addendum.status)) {
+      return res.status(409).json({
+        error: 'Este aditivo possui um estado final no provedor. Gere uma nova versão antes de reenviar.',
+      });
+    }
+
     if (addendum.status === 'pending') {
+      if (!(await claimProviderCreation(addendumRef, 'pending'))) {
+        return res.status(409).json({
+          error: 'A criação deste documento já está em andamento. Aguarde alguns segundos e tente novamente.',
+        });
+      }
+      creationLockRef = addendumRef;
       console.log(
         `Iniciando novo documento no ZapSign para o aditivo ${addendumId}...`,
       );
@@ -449,7 +699,8 @@ export const sendAddendumForSignature = async (req: Request, res: Response) => {
       const signerConfig = buildSignerPayload(
         addendumData.financialResponsible,
         signerPhone,
-        initiator,
+        addendumId,
+        scenario,
         `${process.env.FRONTEND_URL}/assinatura-sucesso?addendumId=${addendumId}`,
       );
 
@@ -457,8 +708,13 @@ export const sendAddendumForSignature = async (req: Request, res: Response) => {
         external_id: `addendum:${addendumId}`,
         name: `Aditivo KL Minas - ${addendumData.financialResponsible.name}`,
         base64_pdf: base64Pdf,
-        auto_sign: signerConfig.auto_sign,
         signers: signerConfig.signers,
+        signature_order_active: signerConfig.signature_order_active,
+        metadata: [
+          { key: 'kl_entity_type', value: 'addendum' },
+          { key: 'kl_entity_id', value: addendumId },
+          { key: 'kl_signature_scenario', value: scenario },
+        ],
       };
 
       const response = await axios.post(
@@ -475,37 +731,37 @@ export const sendAddendumForSignature = async (req: Request, res: Response) => {
 
       await addendumRef.update({
         status: 'sent',
+        provider: 'ZapSign',
         zapSignToken: zapSignDocToken,
+        providerToken: zapSignDocToken,
+        providerStatus: response.data?.status || 'pending',
+        signatureScenario: scenario,
+        providerSigners: buildProviderSignerStates(response.data),
+        signedFileUrl: null,
+        signedFilePath: null,
+        signedFileSha256: null,
+        signedFileSize: null,
+        signedFileUrlFetchedAt: null,
+        declinedReason: null,
+        signatureCreationInProgressAt: null,
         sentAt: new Date(),
       });
 
-      let signUrl: string | null = null;
-      if (initiator === 'PARENT') {
-        signUrl = extractSignerUrl(
-          response.data,
-          addendumData.financialResponsible.email,
+      let signUrl = signerUrlForInitiator(response.data, initiator);
+      if (!signUrl && zapSignDocToken) {
+        const docResponse = await axios.get(
+          `${ZAPSIGN_BASE_URL}/docs/${zapSignDocToken}/`,
+          { headers: getZapSignHeaders() },
         );
-        if (!signUrl && zapSignDocToken) {
-          const docResponse = await axios.get(
-            `${ZAPSIGN_BASE_URL}/docs/${zapSignDocToken}`,
-            { headers: getZapSignHeaders() },
-          );
-          signUrl = extractSignerUrl(
-            docResponse.data,
-            addendumData.financialResponsible.email,
-          );
-        }
-        console.log(
-          `[ZapSign][addendum:${addendumId}] sign_url ${
-            signUrl ? 'obtida' : 'não encontrada'
-          } para initiator=PARENT`,
-        );
+        signUrl = signerUrlForInitiator(docResponse.data, initiator);
       }
 
       return res.status(200).json({
         success: true,
         message: 'Documento criado e enviado.',
         sign_url: signUrl,
+        school_sign_url: initiator === 'ADMIN' ? signUrl : null,
+        scenario,
       });
     }
 
@@ -514,38 +770,32 @@ export const sendAddendumForSignature = async (req: Request, res: Response) => {
         `Documento para o aditivo ${addendumId} já existe. Usando token: ${addendum.zapSignToken}`,
       );
 
-      if (initiator === 'ADMIN') {
-        await axios.post(
-          `${ZAPSIGN_BASE_URL}/docs/${addendum.zapSignToken}/resend-email-or-sms`,
-          {},
-          {
-            headers: getZapSignHeaders(),
-          },
-        );
-        return res
-          .status(200)
-          .json({ success: true, message: 'Lembrete reenviado com sucesso.' });
-      }
-
-      if (initiator === 'PARENT') {
-        const response = await axios.get(
-          `${ZAPSIGN_BASE_URL}/docs/${addendum.zapSignToken}`,
-          {
-            headers: getZapSignHeaders(),
-          },
-        );
-        const signUrl = extractSignerUrl(response.data);
-        console.log(
-          `[ZapSign][addendum:${addendumId}] sign_url ${
-            signUrl ? 'obtida' : 'não encontrada'
-          } no fluxo sent`,
-        );
-        return res.status(200).json({ success: true, sign_url: signUrl });
-      }
+      const response = await axios.get(
+        `${ZAPSIGN_BASE_URL}/docs/${addendum.zapSignToken}/`,
+        { headers: getZapSignHeaders() },
+      );
+      const signUrl = signerUrlForInitiator(response.data, initiator);
+      await addendumRef.update({
+        providerStatus: response.data?.status || addendum.providerStatus || 'pending',
+        providerSigners: buildProviderSignerStates(response.data),
+        providerLastEventAt: providerEventDate(response.data),
+      });
+      return res.status(200).json({
+        success: true,
+        message: initiator === 'ADMIN'
+          ? 'Link de assinatura da escola obtido.'
+          : 'Link de assinatura do responsável obtido.',
+        sign_url: signUrl,
+        school_sign_url: initiator === 'ADMIN' ? signUrl : null,
+        scenario: addendum.signatureScenario || scenario,
+      });
     }
 
     return res.status(500).json({ error: 'Estado do aditivo inválido.' });
   } catch (error: any) {
+    if (creationLockRef) {
+      await creationLockRef.update({ signatureCreationInProgressAt: null }).catch(() => undefined);
+    }
     console.error(
       'Erro ao enviar aditivo para ZapSign:',
       error.response?.data || error.message,
@@ -558,22 +808,23 @@ const createZapSignDocumentFromUploadedPdf = async ({
   externalId,
   name,
   pdfBuffer,
+  signers,
 }: {
   externalId: string;
   name: string;
   pdfBuffer: Buffer;
+  signers: any[];
 }) => {
   const payload = {
     external_id: externalId,
     name,
     base64_pdf: pdfBuffer.toString('base64'),
-    auto_sign: {
-      enabled: true,
-      position_x: '65',
-      position_y: '85',
-      position_page: -1,
-    },
-    signers: [],
+    signers,
+    signature_order_active: false,
+    metadata: [
+      { key: 'kl_external_parent_signature', value: 'true' },
+      { key: 'kl_signature_scenario', value: 'school_only_after_parent_signed' },
+    ],
   };
 
   const response = await axios.post(
@@ -584,6 +835,7 @@ const createZapSignDocumentFromUploadedPdf = async ({
 
   return {
     token: response.data?.token as string | undefined,
+    document: response.data,
   };
 };
 
@@ -597,6 +849,9 @@ export const uploadSignedContractFile = async (req: Request, res: Response) => {
   }
   if (!contractId || !file) {
     return res.status(400).json({ error: 'contractId e arquivo PDF são obrigatórios.' });
+  }
+  if (file.mimetype !== 'application/pdf') {
+    return res.status(400).json({ error: 'O arquivo enviado deve ser um PDF.' });
   }
 
   try {
@@ -623,13 +878,21 @@ export const uploadSignedContractFile = async (req: Request, res: Response) => {
       .doc(contract.financialResponsibleId)
       .get();
     const responsible = responsibleSnap.exists
-      ? (responsibleSnap.data() as { name?: string })
+      ? (responsibleSnap.data() as { name?: string; email?: string; phone?: string })
       : { name: 'Responsável' };
+    const signerConfig = buildSignerPayload(
+      responsible,
+      normalizePhone(responsible.phone),
+      contractId,
+      'school_only_after_parent_signed',
+      `${process.env.FRONTEND_URL}/assinatura-sucesso?contractId=${contractId}`,
+    );
 
     const created = await createZapSignDocumentFromUploadedPdf({
       externalId: contractId,
       name: `Contrato Assinado (Upload) - ${responsible.name || contractId}`,
       pdfBuffer: file.buffer,
+      signers: signerConfig.signers,
     });
 
     if (!created.token) {
@@ -641,6 +904,14 @@ export const uploadSignedContractFile = async (req: Request, res: Response) => {
       provider: 'ZapSign',
       zapSignToken: created.token,
       providerToken: created.token,
+      providerStatus: created.document?.status || 'pending',
+      signatureScenario: 'school_only_after_parent_signed',
+      providerSigners: buildProviderSignerStates(created.document),
+      signedFileUrl: null,
+      signedFilePath: null,
+      signedFileSha256: null,
+      signedFileSize: null,
+      signedFileUrlFetchedAt: null,
       sentToSignatureAt: new Date(),
       uploadSource: 'manual_signed_upload',
       uploadSignedFileName: file.originalname,
@@ -650,7 +921,10 @@ export const uploadSignedContractFile = async (req: Request, res: Response) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Arquivo enviado para armazenamento e assinatura automática na ZapSign.',
+      message: 'PDF assinado pelo responsável enviado; aguardando assinatura da escola.',
+      sign_url: signerUrlForInitiator(created.document, 'ADMIN'),
+      school_sign_url: signerUrlForInitiator(created.document, 'ADMIN'),
+      scenario: 'school_only_after_parent_signed',
     });
   } catch (error: any) {
     console.error('Erro no upload assinado de contrato:', error.response?.data || error.message);
@@ -668,6 +942,9 @@ export const uploadSignedAddendumFile = async (req: Request, res: Response) => {
   }
   if (!addendumId || !file) {
     return res.status(400).json({ error: 'addendumId e arquivo PDF são obrigatórios.' });
+  }
+  if (file.mimetype !== 'application/pdf') {
+    return res.status(400).json({ error: 'O arquivo enviado deve ser um PDF.' });
   }
 
   try {
@@ -694,13 +971,21 @@ export const uploadSignedAddendumFile = async (req: Request, res: Response) => {
       .doc(addendum.financialResponsibleId)
       .get();
     const responsible = responsibleSnap.exists
-      ? (responsibleSnap.data() as { name?: string })
+      ? (responsibleSnap.data() as { name?: string; email?: string; phone?: string })
       : { name: 'Responsável' };
+    const signerConfig = buildSignerPayload(
+      responsible,
+      normalizePhone(responsible.phone),
+      addendumId,
+      'school_only_after_parent_signed',
+      `${process.env.FRONTEND_URL}/assinatura-sucesso?addendumId=${addendumId}`,
+    );
 
     const created = await createZapSignDocumentFromUploadedPdf({
       externalId: `addendum:${addendumId}`,
       name: `Aditivo Assinado (Upload) - ${responsible.name || addendumId}`,
       pdfBuffer: file.buffer,
+      signers: signerConfig.signers,
     });
 
     if (!created.token) {
@@ -712,6 +997,14 @@ export const uploadSignedAddendumFile = async (req: Request, res: Response) => {
       provider: 'ZapSign',
       zapSignToken: created.token,
       providerToken: created.token,
+      providerStatus: created.document?.status || 'pending',
+      signatureScenario: 'school_only_after_parent_signed',
+      providerSigners: buildProviderSignerStates(created.document),
+      signedFileUrl: null,
+      signedFilePath: null,
+      signedFileSha256: null,
+      signedFileSize: null,
+      signedFileUrlFetchedAt: null,
       sentAt: new Date(),
       uploadSource: 'manual_signed_upload',
       uploadSignedFileName: file.originalname,
@@ -721,7 +1014,10 @@ export const uploadSignedAddendumFile = async (req: Request, res: Response) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Arquivo enviado para armazenamento e assinatura automática na ZapSign.',
+      message: 'PDF assinado pelo responsável enviado; aguardando assinatura da escola.',
+      sign_url: signerUrlForInitiator(created.document, 'ADMIN'),
+      school_sign_url: signerUrlForInitiator(created.document, 'ADMIN'),
+      scenario: 'school_only_after_parent_signed',
     });
   } catch (error: any) {
     console.error('Erro no upload assinado de aditivo:', error.response?.data || error.message);
@@ -747,14 +1043,12 @@ export const getContractSignedFile = async (req: Request, res: Response) => {
       return res.status(409).json({ error: 'Contrato ainda não está assinado.' });
     }
 
-    let signedFileUrl = (contract as any).signedFileUrl as string | undefined;
-    if (!signedFileUrl && contract.zapSignToken) {
-      signedFileUrl = await getSignedFileUrlFromZapSign(contract.zapSignToken) || undefined;
-      if (signedFileUrl) {
-        await contractRef.update({ signedFileUrl });
-      }
-    }
-
+    const signedFileUrl = await resolveSignedFileUrl(
+      contract,
+      contractRef,
+      'contract',
+      contractId,
+    );
     if (!signedFileUrl) {
       return res.status(404).json({ error: 'Arquivo assinado ainda indisponível na ZapSign.' });
     }
@@ -784,14 +1078,12 @@ export const getAddendumSignedFile = async (req: Request, res: Response) => {
       return res.status(409).json({ error: 'Aditivo ainda não está assinado.' });
     }
 
-    let signedFileUrl = (addendum as any).signedFileUrl as string | undefined;
-    if (!signedFileUrl && addendum.zapSignToken) {
-      signedFileUrl = await getSignedFileUrlFromZapSign(addendum.zapSignToken) || undefined;
-      if (signedFileUrl) {
-        await addendumRef.update({ signedFileUrl });
-      }
-    }
-
+    const signedFileUrl = await resolveSignedFileUrl(
+      addendum,
+      addendumRef,
+      'addendum',
+      addendumId,
+    );
     if (!signedFileUrl) {
       return res.status(404).json({ error: 'Arquivo assinado ainda indisponível na ZapSign.' });
     }
@@ -804,90 +1096,139 @@ export const getAddendumSignedFile = async (req: Request, res: Response) => {
 };
 
 export const zapSignWebhookHandler = async (req: Request, res: Response) => {
+  if (!ZAPSIGN_WEBHOOK_SECRET) {
+    console.error('[ZapSign][webhook] ZAPSIGN_WEBHOOK_SECRET não configurado.');
+    return res.status(500).json({ error: 'Webhook não configurado.' });
+  }
+
+  const receivedSecret = String(req.header(ZAPSIGN_WEBHOOK_SECRET_HEADER) || '');
+  const expected = Buffer.from(ZAPSIGN_WEBHOOK_SECRET);
+  const received = Buffer.from(receivedSecret);
+  if (
+    expected.length !== received.length ||
+    !crypto.timingSafeEqual(expected, received)
+  ) {
+    console.warn('[ZapSign][webhook] header secreto inválido.');
+    return res.status(401).json({ error: 'Webhook não autorizado.' });
+  }
+
   const payload = req.body || {};
-
-  // É uma boa prática verificar se a requisição veio mesmo do ZapSign,
-  // mas por simplicidade vamos pular essa parte por enquanto.
-
-  const eventTypeRaw =
-    payload?.event?.type ||
-    payload?.event_type ||
-    payload?.type ||
-    '';
-  const eventType = String(eventTypeRaw).toLowerCase();
-  const docPayloadCandidate =
+  const eventType = String(
+    payload?.event_type || payload?.event?.type || payload?.type || '',
+  ).toLowerCase();
+  const docPayload =
     payload?.doc ||
     payload?.document ||
     payload?.event?.doc ||
     payload?.data?.doc ||
     payload?.data?.document ||
-    null;
-  const docPayload =
-    docPayloadCandidate ||
-    (payload?.external_id || payload?.externalId
-      ? payload
-      : payload?.data?.external_id || payload?.data?.externalId
-      ? payload.data
-      : null);
-
-  const isSignedEvent =
-    eventType === 'doc_signed' ||
-    eventType === 'document_signed' ||
-    eventType === 'document.signed';
-
-  if (!isSignedEvent || !docPayload) {
-    console.log(
-      `[ZapSign][webhook] evento ignorado. type=${
-        eventType || 'desconhecido'
-      } hasDoc=${Boolean(docPayload)}`,
-    );
+    payload?.data ||
+    payload;
+  const externalId = String(docPayload?.external_id || docPayload?.externalId || '');
+  if (!externalId) {
+    console.warn(`[ZapSign][webhook] external_id ausente. type=${eventType || 'unknown'}`);
     return res.sendStatus(200);
   }
 
-  const externalId: string = String(
-    docPayload?.external_id || docPayload?.externalId || '',
-  );
-  if (!externalId) {
-    console.warn('[ZapSign][webhook] external_id ausente no payload.');
-    return res.sendStatus(200);
+  if (
+    typeof docPayload?.sandbox === 'boolean' &&
+    docPayload.sandbox !== (ZAPSIGN_ENV === 'sandbox')
+  ) {
+    console.warn(`[ZapSign][webhook] ambiente incompatível. sandbox=${docPayload.sandbox}`);
+    return res.status(400).json({ error: 'Ambiente do webhook incompatível.' });
   }
 
   try {
-    const providerToken =
-      docPayload?.token || docPayload?.doc_token || docPayload?.id || null;
+    const isAddendum = externalId.startsWith('addendum:');
+    const entityId = isAddendum ? externalId.replace('addendum:', '') : externalId;
+    const ref = isAddendum
+      ? db.collection('contractAddendums').doc(entityId)
+      : db.collection('contracts').doc(entityId);
+    const snapshot = await ref.get();
+    if (!snapshot.exists) {
+      console.warn(`[ZapSign][webhook] registro não encontrado. external_id=${externalId}`);
+      return res.sendStatus(200);
+    }
+
+    const current = snapshot.data() as Contract | ContractAddendum;
+    const providerToken = String(
+      docPayload?.token || docPayload?.doc_token || docPayload?.id || '',
+    );
+    if (current.zapSignToken && providerToken && current.zapSignToken !== providerToken) {
+      console.warn(`[ZapSign][webhook] token divergente. external_id=${externalId}`);
+      return res.sendStatus(200);
+    }
+
+    const eventDate = providerEventDate(docPayload);
+    const providerStatus = String(docPayload?.status || '');
+    const providerSigners = buildProviderSignerStates(docPayload);
     const signedFileUrl =
       docPayload?.signed_file ||
       docPayload?.signed_file_url ||
       docPayload?.download_url ||
       null;
 
-    if (externalId.startsWith('addendum:')) {
-      const addendumId = externalId.replace('addendum:', '');
-      const addendumRef = db.collection('contractAddendums').doc(addendumId);
-      await addendumRef.update({
-        status: 'signed',
-        provider: 'ZapSign',
-        providerToken,
-        signedFileUrl,
-        signedAt: new Date(),
-      });
-      console.log(`Aditivo ${addendumId} atualizado para 'signed'.`);
-    } else {
-      const contractId = externalId;
-      const contractRef = db.collection('contracts').doc(contractId);
-      await contractRef.update({
-        status: 'signed',
-        provider: 'ZapSign',
-        providerToken,
-        signedFileUrl,
-        signedAt: new Date(),
-      });
-      console.log(`Contrato ${contractId} atualizado para 'signed'.`);
-    }
-  } catch (error) {
-    console.error(`Erro ao atualizar documento via webhook:`, error);
-  }
+    const baseUpdate: Record<string, unknown> = {
+      provider: 'ZapSign',
+      providerToken: providerToken || current.providerToken || current.zapSignToken || null,
+      providerStatus: providerStatus || current.providerStatus || null,
+      providerLastEventAt: eventDate,
+      ...(providerSigners.length ? { providerSigners } : {}),
+    };
 
-  // Responda ao ZapSign com status 200 para confirmar o recebimento.
-  res.sendStatus(200);
+    if (eventType === 'doc_signed' && providerStatus === 'signed') {
+      let archive = null;
+      if (!current.signedFilePath && signedFileUrl) {
+        try {
+          archive = await archiveSignedFile(
+            signedFileUrl,
+            isAddendum ? 'addendum' : 'contract',
+            entityId,
+            providerToken || current.zapSignToken || 'unknown',
+          );
+        } catch (archiveError: any) {
+          console.error('[ZapSign][archive] falha ao arquivar PDF:', archiveError.message);
+        }
+      }
+
+      Object.assign(baseUpdate, {
+        status: 'signed',
+        signedFileUrl: signedFileUrl || current.signedFileUrl || null,
+        signedFileUrlFetchedAt: signedFileUrl ? new Date() : current.signedFileUrlFetchedAt || null,
+        signedAt: current.signedAt || eventDate,
+        ...(archive
+          ? {
+              signedFilePath: archive.storagePath,
+              signedFileSha256: archive.sha256,
+              signedFileSize: archive.size,
+            }
+          : {}),
+      });
+    } else if (eventType === 'doc_signed') {
+      // doc_signed também é disparado para assinaturas parciais.
+      Object.assign(baseUpdate, { status: isAddendum ? 'sent' : 'sent_to_signature' });
+    } else if (eventType === 'doc_refused') {
+      Object.assign(baseUpdate, {
+        status: 'declined',
+        declinedReason: docPayload?.rejected_reason || null,
+      });
+    } else if (eventType === 'doc_expired') {
+      Object.assign(baseUpdate, { status: 'expired' });
+    } else if (eventType === 'doc_deleted') {
+      Object.assign(baseUpdate, { status: 'deleted' });
+    } else if (eventType === 'doc_expiration_alert') {
+      Object.assign(baseUpdate, {
+        providerExpirationDate: docPayload?.expiration_date || null,
+      });
+    } else if (!['doc_created', 'created_signer', 'doc_viewed', 'doc_read_confirmation', 'signature_notification_sent', 'email_bounce', 'signer_authentication_failed'].includes(eventType)) {
+      console.log(`[ZapSign][webhook] evento não mapeado: ${eventType}`);
+    }
+
+    await ref.update(baseUpdate);
+    console.log(`[ZapSign][webhook] ${externalId} processado: ${eventType || 'unknown'} status=${providerStatus || 'n/a'}`);
+    return res.sendStatus(200);
+  } catch (error: any) {
+    console.error('[ZapSign][webhook] erro ao processar:', error.response?.data || error.message);
+    return res.status(500).json({ error: 'Falha ao processar webhook.' });
+  }
 };

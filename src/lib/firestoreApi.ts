@@ -153,6 +153,9 @@ export async function getContractSessionData(contractId: string): Promise<Contra
     return {
         year: contract.year,
         status: contract.status,
+        providerStatus: contract.providerStatus || null,
+        signatureScenario: contract.signatureScenario || null,
+        providerSigners: contract.providerSigners || [],
         financialResponsible,
         subscriptionItems,
         enrollmentFee: totalEnrollmentFee,
@@ -193,6 +196,9 @@ export async function getAddendumSessionData(addendumId: string): Promise<Addend
         totalFullPrice,
         totalAppliedPrice,
         generatedAt: addendum.generatedAt,
+        providerStatus: addendum.providerStatus || null,
+        signatureScenario: addendum.signatureScenario || null,
+        providerSigners: addendum.providerSigners || [],
     };
 }
 

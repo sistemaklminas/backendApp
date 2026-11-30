@@ -57,16 +57,42 @@ export interface Enrollment {
     totalValue: number;
 }
 
+export type ContractSignatureScenario = 'both_sign' | 'school_only_after_parent_signed';
+export type ContractSignerRole = 'parent' | 'school';
+export type ContractSignerStatus = 'new' | 'viewed' | 'signed' | 'refused' | 'unknown';
+
+export interface ContractSignerState {
+    role: ContractSignerRole;
+    providerToken?: string | null;
+    name: string;
+    email?: string | null;
+    status: ContractSignerStatus;
+    signedAt?: Timestamp | null;
+    lastViewedAt?: Timestamp | null;
+}
+
 export interface Contract {
     id: string;
     studentIds: string[];
     financialResponsibleId: string;
     year: number;
-    status: 'pending' | 'sent_to_signature' | 'signed';
+    status: 'pending' | 'sent_to_signature' | 'signed' | 'declined' | 'expired' | 'deleted';
     createdAt: Timestamp;
     updatedAt: Timestamp;
     signedAt: Timestamp | null;
     zapSignToken?: string;
+    provider?: 'ZapSign' | null;
+    providerToken?: string | null;
+    providerStatus?: string | null;
+    signatureScenario?: ContractSignatureScenario | null;
+    providerSigners?: ContractSignerState[];
+    signedFileUrl?: string | null;
+    signedFilePath?: string | null;
+    signedFileSha256?: string | null;
+    signedFileSize?: number | null;
+    signedFileUrlFetchedAt?: Timestamp | null;
+    declinedReason?: string | null;
+    providerLastEventAt?: Timestamp | null;
 }
 
 export interface ContractAddendum {
@@ -87,11 +113,20 @@ export interface ContractAddendum {
         enrollmentFeeUpdated?: number;
         enrollmentFeeDifference?: number;
     };
-    status: 'pending' | 'sent' | 'signed' | 'declined';
+    status: 'pending' | 'sent' | 'signed' | 'declined' | 'expired' | 'deleted';
     provider?: 'ZapSign' | null;
     providerToken?: string | null;
     signedFileUrl?: string | null;
     zapSignToken?: string | null;
+    providerStatus?: string | null;
+    signatureScenario?: ContractSignatureScenario | null;
+    providerSigners?: ContractSignerState[];
+    signedFilePath?: string | null;
+    signedFileSha256?: string | null;
+    signedFileSize?: number | null;
+    signedFileUrlFetchedAt?: Timestamp | null;
+    declinedReason?: string | null;
+    providerLastEventAt?: Timestamp | null;
     generatedAt: Timestamp;
     sentAt?: Timestamp | null;
     signedAt?: Timestamp | null;
@@ -110,6 +145,9 @@ export interface AddendumSessionData {
     totalFullPrice: number;
     totalAppliedPrice: number;
     generatedAt: Timestamp;
+    providerStatus?: string | null;
+    signatureScenario?: ContractSignatureScenario | null;
+    providerSigners?: ContractSignerState[];
 }
 
 
@@ -117,7 +155,10 @@ export interface AddendumSessionData {
 
 export interface ContractSessionData {
     year: number,
-    status: 'pending' | 'sent_to_signature' | 'signed';
+    status: 'pending' | 'sent_to_signature' | 'signed' | 'declined' | 'expired' | 'deleted';
+    providerStatus?: string | null;
+    signatureScenario?: ContractSignatureScenario | null;
+    providerSigners?: ContractSignerState[];
     financialResponsible: FinancialResponsible;
     subscriptionItems: Array<{
         studentName: string;
