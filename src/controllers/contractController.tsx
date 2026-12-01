@@ -29,12 +29,11 @@ const ZAPSIGN_BASE_URL =
   (ZAPSIGN_ENV === 'sandbox'
     ? 'https://sandbox.api.zapsign.com.br/api/v1'
     : 'https://api.zapsign.com.br/api/v1');
-const ZAPSIGN_API_TOKEN =
-  (ZAPSIGN_ENV === 'sandbox'
-    ? process.env.ZAPSIGN_API_TOKEN_SANDBOX
-    : process.env.ZAPSIGN_API_TOKEN_PRODUCTION) ||
-  process.env.ZAPSIGN_API_TOKEN ||
-  process.env.VITE_ZAPSIGN_API_TOKEN;
+const ZAPSIGN_API_TOKEN = ZAPSIGN_ENV === 'sandbox'
+  ? process.env.ZAPSIGN_API_TOKEN_SANDBOX
+  : process.env.ZAPSIGN_API_TOKEN_PRODUCTION ||
+    process.env.ZAPSIGN_API_TOKEN ||
+    process.env.VITE_ZAPSIGN_API_TOKEN;
 
 const normalizePhone = (value: string | undefined | null) =>
   String(value || '').replace(/\D/g, '');
