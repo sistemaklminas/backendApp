@@ -1161,7 +1161,11 @@ export const zapSignWebhookHandler = async (req: Request, res: Response) => {
     docPayload.sandbox !== (ZAPSIGN_ENV === 'sandbox')
   ) {
     console.warn(`[ZapSign][webhook] ambiente incompatível. sandbox=${docPayload.sandbox}`);
-    return res.status(400).json({ error: 'Ambiente do webhook incompatível.' });
+    // O documento pode ser uma versão antiga criada em outro ambiente e
+    // estar recebendo, por exemplo, um evento de exclusão após a migração
+    // para sandbox. O evento não deve ser processado, mas precisa ser
+    // reconhecido para impedir retries e a desativação do webhook.
+    return res.sendStatus(200);
   }
 
   try {
