@@ -117,7 +117,7 @@ export const getAddendumContent = (
       text: 'Cláusula 4ª – Tabela de Detalhamento Contratual (Anexo I). Após alteração solicitada pelo CONTRATANTE, segue nova tabela de valores:',
     },
     { type: 'table' },
-    { type: 'h3', text: 'Cláusula 4ª – VIGÊNCIA' },
+    { type: 'h3', text: 'Cláusula 5ª – VIGÊNCIA' },
     {
       type: 'p',
       children: [

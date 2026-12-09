@@ -295,9 +295,12 @@ const providerExternalId = (entityType: 'contract' | 'addendum', entityId: strin
 const generatePdfAsBase64 = async (
   contractData: ContractSessionData,
 ): Promise<string> => {
+  const templateSnap = await db.collection('contractTemplates').doc(String(contractData.year)).get();
+  const templateData = templateSnap.exists ? templateSnap.data() : undefined;
+  const template = templateData?.status === 'published' ? templateData : undefined;
   // renderToStream é a forma correta de gerar o PDF no backend
   const stream = await renderToStream(
-    <ContractPDFDocument data={contractData} />,
+    <ContractPDFDocument data={contractData} template={template} />,
   );
 
   // 2. Consuma o stream. O tipo 'any' aqui é aceitável porque

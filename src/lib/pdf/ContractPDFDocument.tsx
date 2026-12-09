@@ -18,6 +18,7 @@ import { PDFTableComponent } from './PDFTableComponent';
 // --- ATUALIZE A PROP 'data' ---
 interface ContractPDFDocumentProps {
   data: ContractSessionData;
+  template?: { baseFee?: number; cancellationEmail?: string; formalizationEmail?: string };
 }
 
 const resolveFontPath = (filename: string): string | null => {
@@ -96,9 +97,9 @@ const styles = StyleSheet.create({
 });
 
 // --- COMPONENTE PDF ATUALIZADO ---
-export function ContractPDFDocument({ data }: ContractPDFDocumentProps) {
+export function ContractPDFDocument({ data, template }: ContractPDFDocumentProps) {
   const { financialResponsible: resp, year } = data;
-  const content = getContractContent(data, year);
+  const content = getContractContent(data, year, template);
 
   return (
     <Document title={`Contrato KL Minas - ${resp.name}`}>

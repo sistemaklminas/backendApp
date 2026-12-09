@@ -17,8 +17,11 @@ export type ContentBlock =
 export const getContractContent = (
   data: ContractSessionData,
   currentYear: number,
+  template?: { baseFee?: number; cancellationEmail?: string; formalizationEmail?: string },
 ): ContentBlock[] => {
   const { financialResponsible: resp } = data;
+  const baseFee = template?.baseFee || 232;
+  const money = (value: number) => value.toFixed(2).replace('.', ',');
 
   return [
     { type: 'h1', text: `CONTRATO DE PRESTAÇÃO DE SERVIÇOS ${currentYear}` },
@@ -91,7 +94,7 @@ export const getContractContent = (
     {
       type: 'p',
       children: [
-        'a) Taxa Base (TB): Fica estabelecida a Taxa Base (TB) de R$ 212,00 (Duzentos e doze reais), referente ao custo mínimo administrativo para o aluno com a menor utilização (ex: 1 vez por semana e 1 modalidade).',
+        `a) Taxa Base (TB): Fica estabelecida a Taxa Base (TB) de R$ ${money(baseFee)}, referente ao custo mínimo administrativo para o aluno com a menor utilização (ex: 1 vez por semana e 1 modalidade).`,
       ],
     },
     {
@@ -102,23 +105,23 @@ export const getContractContent = (
     },
     {
       type: 'p',
-      children: ['A. Matrículas 1x por semana: TB (R$212,00).'],
+      children: [`A. Matrículas 1x por semana: TB (R$${money(baseFee)}).`],
     },
     {
       type: 'p',
-      children: ['B. Matrículas 2x por semana: TBx1,7 (R$360,40).'],
+      children: [`B. Matrículas 2x por semana: TBx1,7 (R$${money(baseFee * 1.7)}).`],
     },
     {
       type: 'p',
-      children: ['C. Matrículas 3x por semana: TBx1,8 (R$381,60).'],
+      children: [`C. Matrículas 3x por semana: TBx1,8 (R$${money(baseFee * 1.8)}).`],
     },
     {
       type: 'p',
-      children: ['D. Matrículas 4x por semana: TBx1,9 (R$402,80).'],
+      children: [`D. Matrículas 4x por semana: TBx1,9 (R$${money(baseFee * 1.9)}).`],
     },
     {
       type: 'p',
-      children: ['E. Matrículas 5x por semana: TBx2,0 (R$424,00).'],
+      children: [`E. Matrículas 5x por semana: TBx2,0 (R$${money(baseFee * 2)}).`],
     },
 
     {
@@ -235,7 +238,7 @@ export const getContractContent = (
     {
       type: 'p',
       children: [
-        'O cancelamento ou a desistência dos serviços ora contratados deverá ser requerido formalmente, pelo e-mail matriculaklminasesportes@gmail.com ou via sistema KL Minas Esportes, até o dia 25 de cada mês, para que não haja cobrança da mensalidade do mês seguinte, sendo o dia 25 de outubro a data limite de cancelamento anual de Novembro e/ou Dezembro.',
+        `O cancelamento ou a desistência dos serviços ora contratados deverá ser requerido formalmente, pelo e-mail ${template?.cancellationEmail || 'financeiroklminasesportes@gmail.com'} ou via sistema KL Minas Esportes, até o dia 25 de cada mês, para que não haja cobrança da mensalidade do mês seguinte, sendo o dia 25 de outubro a data limite de cancelamento anual de Novembro e/ou Dezembro.`,
       ],
     },
 
@@ -322,7 +325,7 @@ export const getContractContent = (
     {
       type: 'p',
       children: [
-        '§3º OBRIGATORIEDADE DE ADITIVO CONTRATUAL: Qualquer alteração nas condições inicialmente pactuadas, incluindo, mas não se limitando a: a) Mudança de modalidade esportiva; b) Mudança na frequência semanal (dias e horários); c) Aderência de irmãos (inclusão de novos alunos); d) Inclusão de nova modalidade para o aluno já matriculado; Deverá ser formalizada obrigatoriamente através da celebração de ADITIVO CONTRATUAL (Anexo II), com a descrição otimizada e direta da movimentação, o qual deverá ser apreciado e assinado por ambas as partes, sob pena de a alteração não ser considerada válida. A formalização deverá ocorrer através do e-mail matriculaklminasesportes@gmail.com ou via sistema KL Minas Esportes.',
+        `§3º OBRIGATORIEDADE DE ADITIVO CONTRATUAL: Qualquer alteração nas condições inicialmente pactuadas, incluindo, mas não se limitando a: a) Mudança de modalidade esportiva; b) Mudança na frequência semanal (dias e horários); c) Aderência de irmãos (inclusão de novos alunos); d) Inclusão de nova modalidade para o aluno já matriculado; Deverá ser formalizada obrigatoriamente através da celebração de ADITIVO CONTRATUAL (Anexo II), com a descrição otimizada e direta da movimentação, o qual deverá ser apreciado e assinado por ambas as partes, sob pena de a alteração não ser considerada válida. A formalização deverá ocorrer via sistema KL Minas ou, se houver algum impedimento, através do e-mail ${template?.formalizationEmail || 'financeiroklminasesportes@gmail.com'}.`,
       ],
     },
 
