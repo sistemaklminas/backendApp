@@ -15,7 +15,7 @@ const router = Router();
 // Protegida pelo middleware de autenticação do Firebase
 router.post('/send-signature-request', requireAuth, sendContractForSignature);
 router.post('/send-addendum-signature-request', requireAuth, sendAddendumForSignature);
-router.post('/rebind-template', requireAuth, requireRole(['root']), rebindContractTemplate);
+router.post('/rebind-template', requireAuth, requireRole(['root', 'admin']), rebindContractTemplate);
 router.get('/signed-contract/:contractId', requireAuth, getContractSignedFile);
 router.get('/signed-addendum/:addendumId', requireAuth, getAddendumSignedFile);
 

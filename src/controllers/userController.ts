@@ -12,10 +12,13 @@ const supabaseAdmin = createClient(
     process.env.VITE_SUPABASE_SERVICE_KEY!
 );
 
-function toE164BR(phone?: string): string | undefined {
+function toE164BR(phone?: string | { ddd?: string; number?: string }): string | undefined {
     if (!phone) return undefined;
 
-    const digits = phone.replace(/\D/g, '');
+    const rawPhone = typeof phone === 'string'
+        ? phone
+        : `${phone.ddd ?? ''}${phone.number ?? ''}`;
+    const digits = rawPhone.replace(/\D/g, '');
 
     // precisa ter DDD(2) + número(8 ou 9) => 10 ou 11 dígitos
     if (!/^\d{10,11}$/.test(digits)) return undefined;
@@ -31,7 +34,7 @@ interface CreateUserPayload {
     password: string; // Senha agora é obrigatória
     name: string;
     role: "root" | "admin" | "editor" | 'coordinator' | "teacher" | "user";
-    phone?: string;
+    phone?: string | { ddd?: string; number?: string };
     document?: string;
     linkTeacherId?: string;
     // 'photoUrl' e 'isActive' serão definidos pelo backend.
@@ -206,7 +209,7 @@ export const createUser = async (req: Request, res: Response) => {
             name,
             email: normalizedEmail,
             role,
-            phone: phone || null,
+            phone: e164Phone || phone || null,
             document: document || null,
             photoUrl: null,
             isActive: true,
@@ -226,7 +229,7 @@ export const createUser = async (req: Request, res: Response) => {
                 await teacherRef.update({
                     name,
                     email: normalizedEmail,
-                    phone,
+                    phone: e164Phone || phone,
                     ...(document ? { document } : {}),
                     authUid: uid,
                     isActive: true,
@@ -257,7 +260,7 @@ export const createUser = async (req: Request, res: Response) => {
                     publicId: newTeacherPublicId,
                     name,
                     email: normalizedEmail,
-                    phone, // aqui phone é obrigatório (já validamos)
+                    phone: e164Phone || phone, // aqui phone é obrigatório (já validamos)
                     authUid: uid,
                     isActive: true,
 
