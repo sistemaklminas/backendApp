@@ -227,6 +227,7 @@ export const createUser = async (req: Request, res: Response) => {
                     name,
                     email: normalizedEmail,
                     phone,
+                    ...(document ? { document } : {}),
                     authUid: uid,
                     isActive: true,
                     updatedBy: adminUid,
@@ -267,6 +268,12 @@ export const createUser = async (req: Request, res: Response) => {
                 });
             }
         }
+
+        const createdAuthUser = await admin.auth().getUser(uid);
+        await admin.auth().setCustomUserClaims(uid, {
+            ...(createdAuthUser.customClaims ?? {}),
+            mustChangePassword: true,
+        });
 
         if (role === 'user') {
             if (document) {
