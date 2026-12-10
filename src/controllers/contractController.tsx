@@ -296,11 +296,13 @@ const generatePdfAsBase64 = async (
   contractData: ContractSessionData,
 ): Promise<string> => {
   const templateSnap = await db.collection('contractTemplates').doc(String(contractData.year)).get();
-  const templateData = templateSnap.exists ? templateSnap.data() : undefined;
+  const constantsSnap = await db.collection('systemConstants').doc('main').get();
+  const constants = constantsSnap.exists ? constantsSnap.data() : undefined;
+  const templateData = contractData.templateSnapshot?.architecture === 'blocks' ? contractData.templateSnapshot : (templateSnap.exists ? templateSnap.data() : undefined);
   const template = templateData?.status === 'published' ? templateData : undefined;
   // renderToStream é a forma correta de gerar o PDF no backend
   const stream = await renderToStream(
-    <ContractPDFDocument data={contractData} template={template} />,
+    <ContractPDFDocument data={contractData} template={template} constants={constants} />,
   );
 
   // 2. Consuma o stream. O tipo 'any' aqui é aceitável porque
@@ -315,8 +317,11 @@ const generatePdfAsBase64 = async (
 const generateAddendumPdfAsBase64 = async (
   addendumData: AddendumSessionData,
 ): Promise<string> => {
+  const templateSnap = await db.collection('contractTemplates').doc(`${addendumData.year}-addendum`).get();
+  const templateData = addendumData.templateSnapshot?.architecture === 'blocks' ? addendumData.templateSnapshot : (templateSnap.exists ? templateSnap.data() : undefined);
+  const template = templateData?.status === 'published' ? templateData : undefined;
   const stream = await renderToStream(
-    <AddendumPDFDocument data={addendumData} />,
+    <AddendumPDFDocument data={addendumData} template={template} />,
   );
 
   const chunks: any[] = [];
@@ -480,6 +485,24 @@ const signerUrlForInitiator = (docPayload: any, initiator: 'ADMIN' | 'PARENT') =
   return parent?.sign_url ? String(parent.sign_url) : null;
 };
 
+export const rebindContractTemplate = async (req: Request, res: Response) => {
+  const { entityType, entityId } = req.body as { entityType?: 'contract' | 'addendum'; entityId?: string };
+  if (!entityType || !entityId) return res.status(400).json({ error: 'Documento não informado.' });
+  const collection = entityType === 'contract' ? 'contracts' : 'contractAddendums';
+  const ref = db.collection(collection).doc(entityId);
+  const snap = await ref.get();
+  if (!snap.exists) return res.status(404).json({ error: 'Documento não encontrado.' });
+  const data = snap.data() as any;
+  if (data.status === 'signed') return res.status(409).json({ error: 'Documentos assinados são imutáveis.' });
+  const templateRef = db.collection('contractTemplates').doc(`${data.year}-${entityType === 'contract' ? 'contract' : 'addendum'}`);
+  const templateSnap = await templateRef.get();
+  const template = templateSnap.exists ? templateSnap.data() : null;
+  if (!template || template.status !== 'published' || !template.blocks?.length) return res.status(409).json({ error: 'Não existe modelo publicado com blocos para este ano.' });
+  const templateSnapshot = { kind: entityType, year: data.year, version: Number(template.version || 0), architecture: 'blocks', blocks: template.blocks };
+  await ref.update({ templateSnapshot, templateReboundAt: admin.firestore.FieldValue.serverTimestamp(), templateReboundBy: req.user?.uid || null });
+  return res.json({ success: true, templateSnapshot });
+};
+
 export const sendContractForSignature = async (req: Request, res: Response) => {
   // O erro sobre 'req.user' é resolvido se não usarmos a variável.
   // Se precisássemos dela, faríamos: if (!req.user) { return res.status(401).json(...) }
@@ -542,6 +565,9 @@ export const sendContractForSignature = async (req: Request, res: Response) => {
 
       const contractData = await getContractSessionData(contractId);
       const base64Pdf = await generatePdfAsBase64(contractData);
+      const contractTemplateSnap = await db.collection('contractTemplates').doc(String(contractData.year)).get();
+      const contractTemplate = contractTemplateSnap.exists && contractTemplateSnap.data()?.status === 'published' ? contractTemplateSnap.data() : null;
+      await contractRef.update({ templateSnapshot: { kind: 'contract', year: contractData.year, version: Number(contractTemplate?.version || 0), architecture: contractTemplate?.blocks?.length ? 'blocks' : 'fallback', ...(contractTemplate?.blocks?.length ? { blocks: contractTemplate.blocks } : {}) } });
       const signerPhone = getResponsiblePhoneDigits(
         contractData.financialResponsible,
       );
@@ -716,6 +742,9 @@ export const sendAddendumForSignature = async (req: Request, res: Response) => {
 
       const addendumData = await getAddendumSessionData(addendumId);
       const base64Pdf = await generateAddendumPdfAsBase64(addendumData);
+      const addendumTemplateSnap = await db.collection('contractTemplates').doc(`${addendumData.year}-addendum`).get();
+      const addendumTemplate = addendumTemplateSnap.exists && addendumTemplateSnap.data()?.status === 'published' ? addendumTemplateSnap.data() : null;
+      await addendumRef.update({ templateSnapshot: { kind: 'addendum', year: addendumData.year, version: Number(addendumTemplate?.version || 0), architecture: addendumTemplate?.blocks?.length ? 'blocks' : 'fallback', ...(addendumTemplate?.blocks?.length ? { blocks: addendumTemplate.blocks } : {}) } });
       const signerPhone = getResponsiblePhoneDigits(
         addendumData.financialResponsible,
       );

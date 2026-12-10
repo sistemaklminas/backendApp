@@ -5,15 +5,17 @@ import {
   getContractSignedFile,
   sendAddendumForSignature,
   sendContractForSignature,
+  rebindContractTemplate,
   zapSignWebhookHandler,
 } from '../controllers/contractController';
-import { requireAuth } from '../middlewares/authMiddleware';
+import { requireAuth, requireRole } from '../middlewares/authMiddleware';
 
 const router = Router();
 // Rota para iniciar o processo de assinatura
 // Protegida pelo middleware de autenticação do Firebase
 router.post('/send-signature-request', requireAuth, sendContractForSignature);
 router.post('/send-addendum-signature-request', requireAuth, sendAddendumForSignature);
+router.post('/rebind-template', requireAuth, requireRole(['root']), rebindContractTemplate);
 router.get('/signed-contract/:contractId', requireAuth, getContractSignedFile);
 router.get('/signed-addendum/:addendumId', requireAuth, getAddendumSignedFile);
 

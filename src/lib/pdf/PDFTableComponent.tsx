@@ -45,16 +45,16 @@ export function PDFTableComponent({ data }: { data: ContractSessionData }) {
         <Text
           style={{ ...tableStyles.tableColHeader, width: '20%', borderLeft: 0 }}
         >
-          Aluno(s)
+          Nome do(s) Aluno(s)
         </Text>
         <Text style={{ ...tableStyles.tableColHeader, width: '15%' }}>
-          Modalidade
+          Modalidade(s)
         </Text>
         <Text style={{ ...tableStyles.tableColHeader, width: '12%' }}>
-          Início
+          Data(s) de Início
         </Text>
         <Text style={{ ...tableStyles.tableColHeader, width: '12%' }}>
-          Término
+          Data(s) de Término
         </Text>
         <Text
           style={{
@@ -63,7 +63,7 @@ export function PDFTableComponent({ data }: { data: ContractSessionData }) {
             textAlign: 'right',
           }}
         >
-          V. Integral
+          Valor Integral
         </Text>
         <Text
           style={{
@@ -72,10 +72,10 @@ export function PDFTableComponent({ data }: { data: ContractSessionData }) {
             textAlign: 'right',
           }}
         >
-          V. Desconto
+          Valor com Desconto
         </Text>
         <Text style={{ ...tableStyles.tableColHeader, width: '15%' }}>
-          Motivo
+          Motivo do Desconto
         </Text>
       </View>
       {data.subscriptionItems.map((item, index) => (

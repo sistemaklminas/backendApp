@@ -14,6 +14,7 @@ import { formatCurrency } from '../firestoreApi';
 
 interface AddendumPDFDocumentProps {
   data: AddendumSessionData;
+  template?: { blocks?: any[] };
 }
 
 const resolveFontPath = (filename: string): string | null => {
@@ -92,9 +93,19 @@ const styles = StyleSheet.create({
   },
 });
 
-export function AddendumPDFDocument({ data }: AddendumPDFDocumentProps) {
-  const content = getAddendumContent(data);
+export function AddendumPDFDocument({ data, template }: AddendumPDFDocumentProps) {
+  const content = template?.blocks?.length ? template.blocks : getAddendumContent(data);
   const { financialResponsible: resp } = data;
+  const resolve = (value: string) => value
+    .replace(/\{\{responsible\.name\}\}/g, resp.name || '')
+    .replace(/\{\{responsible\.document\}\}/g, resp.document || '')
+    .replace(/\{\{responsible\.address\.street\}\}/g, resp.address?.street || '')
+    .replace(/\{\{responsible\.address\.number\}\}/g, resp.address?.number || '')
+    .replace(/\{\{responsible\.address\.neighborhood\}\}/g, resp.address?.neighborhood || '')
+    .replace(/\{\{responsible\.address\.zipCode\}\}/g, resp.address?.zipCode || '')
+    .replace(/\{\{responsible\.address\.city\}\}/g, resp.address?.city || '')
+    .replace(/\{\{responsible\.address\.state\}\}/g, resp.address?.state || '')
+    .replace(/\{\{addendum\.reason\}\}/g, data.reason?.description || '');
 
   return (
     <Document title={`Aditivo KL Minas - ${resp.name}`}>
@@ -104,7 +115,7 @@ export function AddendumPDFDocument({ data }: AddendumPDFDocumentProps) {
             case 'h1':
               return (
                 <Text key={index} style={styles.h1}>
-                  {block.text}
+                  {resolve(block.text)}
                 </Text>
               );
             case 'h3':
@@ -116,12 +127,12 @@ export function AddendumPDFDocument({ data }: AddendumPDFDocumentProps) {
             case 'p':
               return (
                 <Text key={index} style={styles.p}>
-                  {block.children.map((child, i) =>
+                  {block.children.map((child: any, i: number) =>
                     typeof child === 'string' ? (
-                      child
+                      resolve(child)
                     ) : (
                       <Text key={i} style={styles.bold}>
-                        {child.text}
+                        {resolve(child.text)}
                       </Text>
                     ),
                   )}

@@ -14,11 +14,13 @@ import path from 'node:path';
 import type { ContractSessionData } from '../../types';
 import { getContractContent } from './contractContent';
 import { PDFTableComponent } from './PDFTableComponent';
+import { formatCurrency } from '../../lib/firestoreApi';
 
 // --- ATUALIZE A PROP 'data' ---
 interface ContractPDFDocumentProps {
   data: ContractSessionData;
-  template?: { baseFee?: number; cancellationEmail?: string; formalizationEmail?: string };
+  template?: { baseFee?: number; cancellationEmail?: string; formalizationEmail?: string; blocks?: any[] };
+  constants?: { enrollmentFeeTiers?: Record<string, number>; enrollmentFeeSeasonalFactors?: Record<string, number>; standardPaymentDay?: number; familyDiscountFactor?: number; secondCourseDiscountFactor?: number; employeeDiscountFactor?: number };
 }
 
 const resolveFontPath = (filename: string): string | null => {
@@ -97,9 +99,56 @@ const styles = StyleSheet.create({
 });
 
 // --- COMPONENTE PDF ATUALIZADO ---
-export function ContractPDFDocument({ data, template }: ContractPDFDocumentProps) {
+export function ContractPDFDocument({ data, template, constants }: ContractPDFDocumentProps) {
   const { financialResponsible: resp, year } = data;
-  const content = getContractContent(data, year, template);
+  const content = template?.blocks?.length ? template.blocks : getContractContent(data, year, template);
+  const resolve = (value: string) => value
+    .replace(/\{\{responsible\.name\}\}/g, resp.name || '')
+    .replace(/\{\{responsible\.document\}\}/g, resp.document || '')
+    .replace(/\{\{responsible\.address\.street\}\}/g, resp.address?.street || '')
+    .replace(/\{\{responsible\.address\.number\}\}/g, resp.address?.number || '')
+    .replace(/\{\{responsible\.address\.neighborhood\}\}/g, resp.address?.neighborhood || '')
+    .replace(/\{\{responsible\.address\.zipCode\}\}/g, resp.address?.zipCode || '')
+    .replace(/\{\{responsible\.address\.city\}\}/g, resp.address?.city || '')
+    .replace(/\{\{responsible\.address\.state\}\}/g, resp.address?.state || '')
+    .replace(/\{\{year\}\}/g, String(year));
+  const resolveFees = (value: string) => {
+    const tiers = constants?.enrollmentFeeTiers || {};
+    const fee = (key: string) => formatCurrency(Number(tiers[key] || 0));
+    const seasonal = (key: string) => String(Math.round(Number(constants?.enrollmentFeeSeasonalFactors?.[key] || 0) * 100));
+    const discount = (key: 'familyDiscountFactor' | 'secondCourseDiscountFactor' | 'employeeDiscountFactor') => String(Math.round((1 - Number(constants?.[key] || 1)) * 100));
+    const paymentDay = Number(constants?.standardPaymentDay || 5);
+    const words: Record<number, string> = { 1: 'um', 2: 'dois', 3: 'três', 4: 'quatro', 5: 'cinco', 6: 'seis', 7: 'sete', 8: 'oito', 9: 'nove', 10: 'dez', 15: 'quinze', 20: 'vinte', 25: 'vinte e cinco', 30: 'trinta' };
+    return resolve(value)
+      .replace(/\{\{enrollmentFeeTiers\.1\}\}/g, formatCurrency(Number(tiers['1'] || 0)))
+      .replace(/\{\{enrollmentFeeTiers\.2\}\}/g, formatCurrency(Number(tiers['2'] || 0)))
+      .replace(/\{\{enrollmentFeeTiers\.3\}\}/g, formatCurrency(Number(tiers['3'] || 0)))
+      .replace(/\{\{enrollmentFeeTiers\.4\}\}/g, formatCurrency(Number(tiers['4'] || 0)))
+      .replace(/\{\{enrollmentFeeTiers\.5\}\}/g, formatCurrency(Number(tiers['5'] || 0)))
+      .replace(/\{\{enrollmentFeeSeasonalFactors\.1\}\}/g, seasonal('1'))
+      .replace(/\{\{enrollmentFeeSeasonalFactors\.4\}\}/g, seasonal('4'))
+      .replace(/\{\{enrollmentFeeSeasonalFactors\.7\}\}/g, seasonal('7'))
+      .replace(/\{\{enrollmentFeeSeasonalFactors\.10\}\}/g, seasonal('10'))
+      .replace(/\{\{standardPaymentDay\}\}/g, String(paymentDay).padStart(2, '0'))
+      .replace(/\{\{standardPaymentDayWords\}\}/g, words[paymentDay] || String(paymentDay))
+      .replace(/\{\{familyDiscountPercentage\}\}/g, discount('familyDiscountFactor'))
+      .replace(/\{\{secondCourseDiscountPercentage\}\}/g, discount('secondCourseDiscountFactor'))
+      .replace(/\{\{employeeDiscountPercentage\}\}/g, discount('employeeDiscountFactor'))
+      .replace(/até Março: 100%/g, `até Março: ${seasonal('1')}%`)
+      .replace(/Abril a Junho: 75%/g, `Abril a Junho: ${seasonal('4')}%`)
+      .replace(/Julho a Setembro: 50%/g, `Julho a Setembro: ${seasonal('7')}%`)
+      .replace(/Outubro a Dezembro: 25%/g, `Outubro a Dezembro: ${seasonal('10')}%`)
+      .replace(/vencimento todo dia 05 \(cinco\)/g, `vencimento todo dia ${String(paymentDay).padStart(2, '0')} (${words[paymentDay] || paymentDay})`)
+      .replace(/05\/12\//g, `${String(paymentDay).padStart(2, '0')}/12/`)
+      .replace(/Será concedido 10% de desconto na mensalidade de menor valor em caso de IRMÃOS/g, `Será concedido ${discount('familyDiscountFactor')}% de desconto na mensalidade de menor valor em caso de IRMÃOS`)
+      .replace(/Será concedido 10% de desconto na\(s\) mensalidade\(s\) de menor valor a partir do 2º curso/g, `Será concedido ${discount('secondCourseDiscountFactor')}% de desconto na(s) mensalidade(s) de menor valor a partir do 2º curso`)
+      .replace(/Será concedido 10% de desconto na\(s\) mensalidade\(s\) do aluno/g, `Será concedido ${discount('employeeDiscountFactor')}% de desconto na(s) mensalidade(s) do aluno`)
+      .replace(/R\$\s*(?:212,00|232,00)/g, fee('1'))
+      .replace(/R\$\s*(?:360,40|394,40)/g, fee('2'))
+      .replace(/R\$\s*(?:381,60|417,60)/g, fee('3'))
+      .replace(/R\$\s*(?:402,80|440,80)/g, fee('4'))
+      .replace(/R\$\s*(?:424,00|464,00)/g, fee('5'));
+  };
 
   return (
     <Document title={`Contrato KL Minas - ${resp.name}`}>
@@ -115,7 +164,7 @@ export function ContractPDFDocument({ data, template }: ContractPDFDocumentProps
                   key={index}
                   style={styles.h1}
                 >
-                  {block.text}
+                  {resolveFees(block.text)}
                 </Text>
               );
             case 'h2':
@@ -124,7 +173,7 @@ export function ContractPDFDocument({ data, template }: ContractPDFDocumentProps
                   key={index}
                   style={styles.h2}
                 >
-                  {block.text}
+                  {resolveFees(block.text)}
                 </Text>
               );
             case 'h3':
@@ -133,7 +182,7 @@ export function ContractPDFDocument({ data, template }: ContractPDFDocumentProps
                   key={index}
                   style={styles.h3}
                 >
-                  {block.text}
+                  {resolveFees(block.text)}
                 </Text>
               );
             case 'p':
@@ -142,18 +191,9 @@ export function ContractPDFDocument({ data, template }: ContractPDFDocumentProps
                   key={index}
                   style={styles.p}
                 >
-                  {block.children.map((child, i) =>
-                    typeof child === 'string' ? (
-                      child
-                    ) : (
-                      <Text
-                        key={i}
-                        style={styles.bold}
-                      >
-                        {child.text}
-                      </Text>
-                    ),
-                  )}
+                  {block.children.map((child: any, i: number) => typeof child === 'string'
+                    ? resolveFees(child)
+                    : <Text key={i} style={styles.bold}>{resolveFees(child.text)}</Text>)}
                 </Text>
               );
             case 'table':

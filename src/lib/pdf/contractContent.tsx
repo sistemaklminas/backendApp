@@ -133,32 +133,32 @@ export const getContractContent = (
     {
       type: 'p',
       children: [
-        'A. Matrículas efetivadas até Março: 100% do valor final da Taxa de Matrícula.',
+        'A. Matrículas efetivadas até Março: {{enrollmentFeeSeasonalFactors.1}}% do valor final da Taxa de Matrícula.',
       ],
     },
     {
       type: 'p',
       children: [
-        'B. Matrículas efetivadas de Abril a Junho: 75% do valor final da Taxa de Matrícula.',
+        'B. Matrículas efetivadas de Abril a Junho: {{enrollmentFeeSeasonalFactors.4}}% do valor final da Taxa de Matrícula.',
       ],
     },
     {
       type: 'p',
       children: [
-        'C. Matrículas efetivadas de Julho a Setembro: 50% do valor final da Taxa de Matrícula.',
+        'C. Matrículas efetivadas de Julho a Setembro: {{enrollmentFeeSeasonalFactors.7}}% do valor final da Taxa de Matrícula.',
       ],
     },
     {
       type: 'p',
       children: [
-        'D. Matrículas efetivadas de Outubro a Dezembro: 25% do valor final da Taxa de Matrícula.',
+        'D. Matrículas efetivadas de Outubro a Dezembro: {{enrollmentFeeSeasonalFactors.10}}% do valor final da Taxa de Matrícula.',
       ],
     },
 
     {
       type: 'p',
       children: [
-        `§2º As parcelas mensais e consecutivas terão vencimento todo dia 05 (cinco) de cada mês de forma antecipada à realização da atividade, vencendo a primeira parcela no mês de início das atividades e a última em 05/12/${currentYear}, através das opções de pagamento via sistema.`,
+        `§2º As parcelas mensais e consecutivas terão vencimento todo dia {{standardPaymentDay}} ({{standardPaymentDayWords}}) de cada mês de forma antecipada à realização da atividade, vencendo a primeira parcela no mês de início das atividades e a última em {{standardPaymentDay}}/12/${currentYear}, através das opções de pagamento via sistema.`,
       ],
     },
     {
@@ -176,19 +176,19 @@ export const getContractContent = (
     {
       type: 'p',
       children: [
-        '§5º Será concedido 10% de desconto na mensalidade de menor valor em caso de IRMÃOS matriculados em qualquer curso esportivo.',
+        '§5º Será concedido {{familyDiscountPercentage}}% de desconto na mensalidade de menor valor em caso de IRMÃOS matriculados em qualquer curso esportivo.',
       ],
     },
     {
       type: 'p',
       children: [
-        '§6º Será concedido 10% de desconto na(s) mensalidade(s) de menor valor a partir do 2º curso, para o aluno(a) matriculado em dois ou mais cursos esportivos.',
+        '§6º Será concedido {{secondCourseDiscountPercentage}}% de desconto na(s) mensalidade(s) de menor valor a partir do 2º curso, para o aluno(a) matriculado em dois ou mais cursos esportivos.',
       ],
     },
     {
       type: 'p',
       children: [
-        '§7º Será concedido 10% de desconto na(s) mensalidade(s) do aluno que for filho de funcionário do Bernoulli.',
+        '§7º Será concedido {{employeeDiscountPercentage}}% de desconto na(s) mensalidade(s) do aluno que for filho de funcionário do Bernoulli.',
       ],
     },
 

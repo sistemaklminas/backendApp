@@ -48,9 +48,9 @@ export function ConsolidatedValuesTable({
         <thead>
           <tr>
             <th style={styles.th}>Nome do(s) Aluno(s)</th>
-            <th style={styles.th}>Modalidade</th>
-            <th style={styles.th}>Data de Início</th>
-            <th style={styles.th}>Data de Término</th>
+            <th style={styles.th}>Modalidade(s)</th>
+            <th style={styles.th}>Data(s) de Início</th>
+            <th style={styles.th}>Data(s) de Término</th>
             <th style={{ ...styles.th, textAlign: 'right' as const }}>
               Valor Integral
             </th>

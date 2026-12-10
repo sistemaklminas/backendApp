@@ -95,6 +95,7 @@ export interface Contract {
     signedFileUrlFetchedAt?: Timestamp | null;
     declinedReason?: string | null;
     providerLastEventAt?: Timestamp | null;
+    templateSnapshot?: any;
 }
 
 export interface ContractAddendum {
@@ -102,6 +103,7 @@ export interface ContractAddendum {
     contractId: string;
     year: number;
     financialResponsibleId: string;
+    templateSnapshot?: any;
     reason: {
         type: 'MODALITY_CHANGE' | 'FREQUENCY_CHANGE' | 'SIBLING_ADDED' | 'SIBLING_REMOVED' | 'NEW_MODALITY_ADDED' | 'MODALITY_REMOVED' | 'OTHER';
         description: string;
@@ -152,6 +154,7 @@ export interface AddendumSessionData {
     providerStatus?: string | null;
     signatureScenario?: ContractSignatureScenario | null;
     providerSigners?: ContractSignerState[];
+    templateSnapshot?: any;
 }
 
 
@@ -163,6 +166,7 @@ export interface ContractSessionData {
     providerStatus?: string | null;
     signatureScenario?: ContractSignatureScenario | null;
     providerSigners?: ContractSignerState[];
+    templateSnapshot?: any;
     financialResponsible: FinancialResponsible;
     subscriptionItems: Array<{
         studentName: string;
