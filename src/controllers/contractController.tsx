@@ -58,6 +58,13 @@ const ZAPSIGN_WEBHOOK_SECRET_HEADER =
 const FIREBASE_STORAGE_BUCKET =
   process.env.FIREBASE_STORAGE_BUCKET || process.env.STORAGE_BUCKET || '';
 
+console.log(
+  `[ZapSign] configuração carregada env=${ZAPSIGN_ENV} base=${ZAPSIGN_BASE_URL} ` +
+  `apiToken=${ZAPSIGN_API_TOKEN ? 'configurado' : 'ausente'} ` +
+  `webhookSecret=${ZAPSIGN_WEBHOOK_SECRET ? 'configurado' : 'ausente'} ` +
+  `schoolSignerEmail=${ZAPSIGN_SCHOOL_SIGNER_EMAIL ? 'configurado' : 'ausente'}`,
+);
+
 const getZapSignHeaders = () => {
   if (!ZAPSIGN_API_TOKEN) {
     throw new Error('ZAPSIGN_API_TOKEN não configurado no backend.');
@@ -83,6 +90,22 @@ const logZapSignRuntime = (scope: 'contract' | 'addendum', id: string) => {
   console.log(
     `[ZapSign][${scope}:${id}] conferir token em: ZapSign > Configurações > Integrações > API ZapSign (mesmo ambiente: sandbox/producao).`,
   );
+};
+
+export const getZapSignIntegrationStatus = async (req: Request, res: Response) => {
+  if (!canManageContractsByRole(req.user?.role)) {
+    return res.status(403).json({ error: 'Sem permissão para consultar a integração.' });
+  }
+
+  return res.status(200).json({
+    environment: ZAPSIGN_ENV,
+    baseUrl: ZAPSIGN_BASE_URL,
+    apiTokenConfigured: Boolean(ZAPSIGN_API_TOKEN),
+    webhookSecretConfigured: Boolean(ZAPSIGN_WEBHOOK_SECRET),
+    schoolSignerEmailConfigured: Boolean(ZAPSIGN_SCHOOL_SIGNER_EMAIL),
+    firebaseStorageConfigured: Boolean(FIREBASE_STORAGE_BUCKET),
+    checkedAt: new Date().toISOString(),
+  });
 };
 
 const getResponsiblePhoneDigits = (responsible: any): string => {

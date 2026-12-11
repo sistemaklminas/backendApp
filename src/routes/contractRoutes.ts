@@ -3,6 +3,7 @@ import { Router } from 'express';
 import {
   getAddendumSignedFile,
   getContractSignedFile,
+  getZapSignIntegrationStatus,
   sendAddendumForSignature,
   sendContractForSignature,
   rebindContractTemplate,
@@ -18,6 +19,7 @@ router.post('/send-addendum-signature-request', requireAuth, sendAddendumForSign
 router.post('/rebind-template', requireAuth, requireRole(['root', 'admin']), rebindContractTemplate);
 router.get('/signed-contract/:contractId', requireAuth, getContractSignedFile);
 router.get('/signed-addendum/:addendumId', requireAuth, getAddendumSignedFile);
+router.get('/zapsign/status', requireAuth, getZapSignIntegrationStatus);
 
 // Rota pública para o webhook do ZapSign
 router.post('/webhook', zapSignWebhookHandler);
