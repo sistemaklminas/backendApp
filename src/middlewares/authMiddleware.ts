@@ -43,7 +43,7 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
         // Agora, req.user terá uid, email, E role.
         req.user = {
             ...decodedToken,
-            role: userProfile?.role,
+            roles: Array.isArray(userProfile?.roles) ? userProfile.roles : [],
         };
         // --- FIM DA CORREÇÃO ---
 
@@ -92,10 +92,10 @@ export const requireRole = (roles: string[]) => {
                 return res.status(404).send({ error: 'Perfil de usuário não encontrado no Firestore.' });
             }
 
-            const userRole = userProfileSnap.data()?.role;
+            const userRoles = userProfileSnap.data()?.roles;
 
             // Verifica se a 'role' do usuário está na lista de 'roles' permitidas
-            if (roles.includes(userRole)) {
+            if (Array.isArray(userRoles) && roles.some((role) => userRoles.includes(role))) {
                 return next(); // Permissão concedida, continua para o controlador
             } else {
                 return res.status(403).send({ error: 'Permissão negada. Você não tem a função necessária para este recurso.' });

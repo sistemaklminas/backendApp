@@ -26,7 +26,7 @@ async function getOrCreateUser(email: string, name: string, document?: string) {
     name,
     email,
     document: document || null,
-    ...(profileSnap.exists ? {} : { role: 'user', isActive: true, createdAt: admin.firestore.FieldValue.serverTimestamp(), createdBy: 'public-enrollment' }),
+    ...(profileSnap.exists ? {} : { role: 'user', roles: ['user'], isActive: true, createdAt: admin.firestore.FieldValue.serverTimestamp(), createdBy: 'public-enrollment' }),
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     updatedBy: 'public-enrollment',
   }, { merge: true });

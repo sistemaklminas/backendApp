@@ -49,6 +49,16 @@ function isValidCpf(value?: string) {
     return digit === Number(cpf[10]);
 }
 
+async function writeIdentityAudit(action: string, actorId: string | undefined, targetId: string, details: Record<string, unknown> = {}) {
+    await admin.firestore().collection('auditLogs').add({
+        author: { id: actorId || 'system', role: 'identity-service' },
+        action,
+        target: { type: 'identity', id: targetId },
+        details,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+}
+
 async function assertUniqueIdentity(document: string, email: string, exceptUid?: string, exceptTeacherId?: string) {
     const db = admin.firestore();
     const cpf = normalizeDocument(document);
@@ -74,6 +84,7 @@ interface CreateUserPayload {
     phone?: string | { ddd?: string; number?: string };
     document?: string;
     linkTeacherId?: string;
+    roles?: string[];
     // 'photoUrl' e 'isActive' serão definidos pelo backend.
 }
 
@@ -171,6 +182,7 @@ interface CreateUserPayload {
 // Tipagem para o corpo da requisição de atualização
 
 export const createUser = async (req: Request, res: Response) => {
+    let createdAuthUid: string | undefined;
     try {
         const { email, password, name, role, phone, document, linkTeacherId } = req.body as CreateUserPayload;
 
@@ -220,7 +232,8 @@ export const createUser = async (req: Request, res: Response) => {
             const duplicateDocument = await admin.firestore()
                 .collection('userProfiles')
                 .where('document', 'in', [normalizedDocument, document])
-                .limit(1).get();
+                .limit(2).get();
+            if (duplicateDocument.size > 1) return res.status(409).send({ error: 'Existem múltiplas contas com este CPF. Corrija a duplicidade antes de continuar.' });
             if (!duplicateDocument.empty) {
                 const existing = duplicateDocument.docs[0];
                 if (existing.id !== req.body.userId) {
@@ -233,9 +246,10 @@ export const createUser = async (req: Request, res: Response) => {
             const existingTeacherSnap = await admin.firestore()
                 .collection('teachers')
                 .where('email', '==', normalizedEmail)
-                .limit(1)
+                .limit(2)
                 .get();
 
+            if (existingTeacherSnap.size > 1) return res.status(409).send({ error: 'Existem múltiplos professores com este e-mail. Corrija a duplicidade antes de continuar.' });
             if (!existingTeacherSnap.empty && !linkTeacherId) {
                 const teacherDoc = existingTeacherSnap.docs[0];
                 return res.status(409).send({
@@ -256,6 +270,7 @@ export const createUser = async (req: Request, res: Response) => {
         } catch (error: any) {
             if (error.code !== 'auth/user-not-found') throw error;
             userRecord = await admin.auth().createUser({ email: normalizedEmail, password, displayName: name, ...(e164Phone ? { phoneNumber: e164Phone } : {}) });
+            createdAuthUid = userRecord.uid;
         }
 
         const uid = userRecord.uid;
@@ -269,6 +284,7 @@ export const createUser = async (req: Request, res: Response) => {
             name,
             email: normalizedEmail,
             role,
+            roles: [...new Set([...(Array.isArray((req.body as any).roles) ? (req.body as any).roles : []), role])],
             phone: e164Phone || phone || null,
             document: normalizedDocument || null,
             photoUrl: null,
@@ -290,7 +306,7 @@ export const createUser = async (req: Request, res: Response) => {
                     name,
                     email: normalizedEmail,
                     phone: e164Phone || phone,
-                    ...(document ? { document } : {}),
+                    ...(normalizedDocument ? { document: normalizedDocument } : {}),
                     authUid: uid,
                     isActive: true,
                     updatedBy: adminUid,
@@ -345,12 +361,15 @@ export const createUser = async (req: Request, res: Response) => {
                     ? `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`
                     : String(document);
                 const [numericSnap, maskedSnap, emailResponsibleSnap, parentSnap] = await Promise.all([
-                    digits ? admin.firestore().collection('financialResponsibles').where('document', '==', digits).limit(1).get() : Promise.resolve({ docs: [] } as any),
-                    digits ? admin.firestore().collection('financialResponsibles').where('document', '==', masked).limit(1).get() : Promise.resolve({ docs: [] } as any),
-                    admin.firestore().collection('financialResponsibles').where('email', '==', normalizedEmail).limit(1).get(),
-                    admin.firestore().collection('parents').where('email', '==', normalizedEmail).limit(1).get(),
+                    digits ? admin.firestore().collection('financialResponsibles').where('document', '==', digits).limit(2).get() : Promise.resolve({ docs: [] } as any),
+                    digits ? admin.firestore().collection('financialResponsibles').where('document', '==', masked).limit(2).get() : Promise.resolve({ docs: [] } as any),
+                    admin.firestore().collection('financialResponsibles').where('email', '==', normalizedEmail).limit(2).get(),
+                    admin.firestore().collection('parents').where('email', '==', normalizedEmail).limit(2).get(),
                 ]);
-                const responsibleDoc = numericSnap.docs[0] || maskedSnap.docs[0] || emailResponsibleSnap.docs[0];
+                const responsibleDocs = [...numericSnap.docs, ...maskedSnap.docs, ...emailResponsibleSnap.docs].filter((doc, index, docs) => docs.findIndex((item) => item.id === doc.id) === index);
+                if (responsibleDocs.length > 1) return res.status(409).send({ error: 'Os dados correspondem a múltiplos responsáveis financeiros. Corrija a duplicidade antes de continuar.' });
+                const responsibleDoc = responsibleDocs[0];
+                if (parentSnap.size > 1) return res.status(409).send({ error: 'O e-mail corresponde a múltiplos pais. Corrija a duplicidade antes de continuar.' });
                 if (responsibleDoc) {
                     const responsibleData = responsibleDoc.data() as { authUid?: string };
                     if (!responsibleData.authUid || responsibleData.authUid === uid) {
@@ -368,12 +387,16 @@ export const createUser = async (req: Request, res: Response) => {
         }
 
         console.log(`Usuário ${name} (UID: ${uid}, PublicID: ${newPublicId}) criado com sucesso.`);
+        await writeIdentityAudit('IDENTITY_CREATED', adminUid, uid, { type: 'user', roles: userProfileData.roles });
         return res.status(201).send({
             message: 'Usuário criado com sucesso!',
             user: userProfileData,
         });
     } catch (error: any) {
         console.error('Erro ao criar usuário:', error);
+        if (createdAuthUid) {
+            try { await admin.auth().deleteUser(createdAuthUid); } catch (rollbackError) { console.error('Falha ao compensar Auth da criação:', rollbackError); }
+        }
 
         if (error.code === 'auth/email-already-exists') {
             return res.status(409).send({ error: 'O email fornecido já está em uso.' });
@@ -474,6 +497,11 @@ export const updateUser = async (req: Request, res: Response) => {
         const existingProfile = userProfileSnap.data() as any;
         const previousRole = existingProfile?.role as string | undefined;
 
+        if (Array.isArray((data as any).roles)) {
+            const allowedRoles = new Set(['root', 'admin', 'editor', 'coordinator', 'teacher', 'user', 'parent', 'financialResponsible']);
+            (data as any).roles = [...new Set((data as any).roles.filter((value: unknown) => allowedRoles.has(String(value))))];
+        }
+
         if (data.document || data.email) {
             const finalDocument = normalizeDocument(data.document ?? existingProfile.document);
             const finalEmail = normalizeEmail(data.email ?? existingProfile.email);
@@ -483,6 +511,7 @@ export const updateUser = async (req: Request, res: Response) => {
         }
 
         // --- 1. Atualizar Firebase Auth ---
+        const authBefore = await admin.auth().getUser(userId);
         const authUpdatePayload: admin.auth.UpdateRequest = {};
         if (data.email) authUpdatePayload.email = data.email;
         if (data.password) authUpdatePayload.password = data.password;
@@ -494,6 +523,7 @@ export const updateUser = async (req: Request, res: Response) => {
             }
             authUpdatePayload.phoneNumber = e164Phone;
         }
+        if (typeof data.isActive === 'boolean') authUpdatePayload.disabled = !data.isActive;
 
         if (Object.keys(authUpdatePayload).length > 0) {
             await admin.auth().updateUser(userId, authUpdatePayload);
@@ -510,7 +540,33 @@ export const updateUser = async (req: Request, res: Response) => {
         firestoreUpdatePayload.updatedAt = admin.firestore.FieldValue.serverTimestamp();
         firestoreUpdatePayload.updatedBy = adminUid;
 
-        await userProfileRef.update(firestoreUpdatePayload);
+        try {
+            await userProfileRef.update(firestoreUpdatePayload);
+        } catch (firestoreError) {
+            try {
+                await admin.auth().updateUser(userId, {
+                    email: authBefore.email,
+                    displayName: authBefore.displayName,
+                    disabled: authBefore.disabled,
+                    ...(authBefore.phoneNumber ? { phoneNumber: authBefore.phoneNumber } : {}),
+                });
+            } catch (rollbackError) {
+                console.error('Falha ao compensar atualização do Auth:', rollbackError);
+            }
+            throw firestoreError;
+        }
+
+        // Quando o administrativo adiciona/corrige o CPF de um parent,
+        // sincroniza a projeção de domínio sem criar outra identidade.
+        if (data.document !== undefined) {
+            const parentMatches = await admin.firestore().collection('parents').where('authUid', '==', userId).get();
+            if (parentMatches.size > 1) {
+                return res.status(409).send({ error: 'Existem múltiplos registros de parent vinculados a este usuário. Corrija a duplicidade antes de informar o CPF.' });
+            }
+            if (!parentMatches.empty) {
+                await parentMatches.docs[0].ref.update({ document: normalizeDocument(data.document), updatedBy: adminUid, updatedAt: admin.firestore.FieldValue.serverTimestamp() });
+            }
+        }
 
         // --- 3. Teacher profile: criar/atualizar/desativar conforme role ---
         // role final (após update)
@@ -524,7 +580,8 @@ export const updateUser = async (req: Request, res: Response) => {
         const finalIsActive =
             typeof data.isActive === 'boolean' ? data.isActive : (existingProfile.isActive as boolean | undefined);
 
-        const teacherMatches = await admin.firestore().collection('teachers').where('authUid', '==', userId).limit(1).get();
+        const teacherMatches = await admin.firestore().collection('teachers').where('authUid', '==', userId).limit(2).get();
+        if (teacherMatches.size > 1) return res.status(409).send({ error: 'Existem múltiplos professores vinculados a este usuário. Corrija a duplicidade antes de continuar.' });
         const teacherRef = teacherMatches.empty
             ? admin.firestore().collection('teachers').doc(userId)
             : teacherMatches.docs[0].ref;
@@ -607,9 +664,10 @@ export const updateUser = async (req: Request, res: Response) => {
             if (finalDocument) {
                 const responsiblesSnap = await admin.firestore()
                     .collection('financialResponsibles')
-                    .where('document', '==', finalDocument)
-                    .limit(1)
+                    .where('document', '==', normalizeDocument(finalDocument))
+                    .limit(2)
                     .get();
+                if (responsiblesSnap.size > 1) return res.status(409).send({ error: 'O CPF corresponde a múltiplos responsáveis financeiros. Corrija a duplicidade antes de continuar.' });
                 if (!responsiblesSnap.empty) {
                     const responsibleDoc = responsiblesSnap.docs[0];
                     const responsibleData = responsibleDoc.data() as { authUid?: string };
@@ -620,8 +678,9 @@ export const updateUser = async (req: Request, res: Response) => {
                     const parentsSnap = await admin.firestore()
                         .collection('parents')
                         .where('email', '==', normalizedEmail)
-                        .limit(1)
+                        .limit(2)
                         .get();
+                    if (parentsSnap.size > 1) return res.status(409).send({ error: 'O e-mail corresponde a múltiplos pais. Corrija a duplicidade antes de continuar.' });
                     if (!parentsSnap.empty) {
                         const parentDoc = parentsSnap.docs[0];
                         const parentData = parentDoc.data() as { authUid?: string };
@@ -634,6 +693,7 @@ export const updateUser = async (req: Request, res: Response) => {
         }
 
         console.log(`Usuário (UID: ${userId}) atualizado com sucesso pelo admin (UID: ${adminUid}).`);
+        await writeIdentityAudit('IDENTITY_UPDATED', adminUid, userId, { type: 'user', fields: Object.keys(data) });
         return res.status(200).send({ message: 'Usuário atualizado com sucesso!' });
     } catch (error: any) {
         console.error(`Erro ao atualizar usuário ${req.params.userId}:`, error);
@@ -652,6 +712,7 @@ export const updateUser = async (req: Request, res: Response) => {
 // Fluxo único de professores. O ID antigo do documento teachers é preservado;
 // authUid é a chave de vínculo com userProfiles/Auth.
 export const createTeacher = async (req: Request, res: Response) => {
+    let createdAuthUid: string | undefined;
     try {
         const { name, email, phone, document } = req.body as { name?: string; email?: string; phone?: string; document?: string };
         const adminUid = req.user?.uid;
@@ -662,6 +723,7 @@ export const createTeacher = async (req: Request, res: Response) => {
         if (!e164Phone) return res.status(400).send({ error: 'Telefone inválido.' });
         await assertUniqueIdentity(document, normalizedEmail);
         const authUser = await admin.auth().createUser({ email: normalizedEmail, password: 'kl2026_123456', displayName: name, phoneNumber: e164Phone });
+        createdAuthUid = authUser.uid;
         await admin.auth().setCustomUserClaims(authUser.uid, { mustChangePassword: true });
         const db = admin.firestore();
         const profileRef = db.collection('userProfiles').doc(authUser.uid);
@@ -675,12 +737,16 @@ export const createTeacher = async (req: Request, res: Response) => {
             tx.set(counterRef, { lastId: publicId }, { merge: true });
             tx.set(teacherCounterRef, { lastId: teacherPublicId }, { merge: true });
             const now = admin.firestore.FieldValue.serverTimestamp();
-            tx.set(profileRef, { id: authUser.uid, publicId, name, email: normalizedEmail, phone: normalizedPhone, document: normalizeDocument(document), role: 'teacher', isActive: true, createdBy: adminUid, updatedBy: adminUid, createdAt: now, updatedAt: now });
+            tx.set(profileRef, { id: authUser.uid, publicId, name, email: normalizedEmail, phone: normalizedPhone, document: normalizeDocument(document), role: 'teacher', roles: ['teacher'], isActive: true, createdBy: adminUid, updatedBy: adminUid, createdAt: now, updatedAt: now });
             tx.set(teacherRef, { id: teacherRef.id, publicId: teacherPublicId, name, email: normalizedEmail, phone: normalizedPhone, document: normalizeDocument(document), authUid: authUser.uid, isActive: true, createdBy: adminUid, updatedBy: adminUid, createdAt: now, updatedAt: now });
             return { uid: authUser.uid, teacherId: teacherRef.id };
         });
+        await writeIdentityAudit('IDENTITY_CREATED', adminUid, result.uid, { type: 'teacher', teacherId: result.teacherId });
         return res.status(201).send(result);
     } catch (error: any) {
+        if (createdAuthUid) {
+            try { await admin.auth().deleteUser(createdAuthUid); } catch (rollbackError) { console.error('Falha ao compensar Auth do professor:', rollbackError); }
+        }
         if (error.code === 'CPF_INVALID') return res.status(400).send({ error: 'CPF inválido.' });
         if (error.code === 'CPF_DUPLICATE') return res.status(409).send({ error: `CPF já pertence a ${error.owner || 'outro usuário'}.` });
         if (error.code === 'EMAIL_DUPLICATE' || error.code === 'auth/email-already-exists') return res.status(409).send({ error: `E-mail já pertence a ${error.owner || 'outro usuário'}.` });
@@ -722,6 +788,7 @@ export const updateTeacherProfile = async (req: Request, res: Response) => {
             await admin.auth().updateUser(uid, { email: authBefore.email, displayName: authBefore.displayName, ...(authBefore.phoneNumber ? { phoneNumber: authBefore.phoneNumber } : {}) });
             throw error;
         }
+        await writeIdentityAudit('IDENTITY_UPDATED', adminUid, uid, { type: 'teacher', teacherId });
         return res.status(200).send({ message: 'Professor atualizado com sucesso.' });
     } catch (error: any) {
         if (error.code === 'CPF_INVALID') return res.status(400).send({ error: 'CPF inválido.' });
@@ -747,7 +814,16 @@ export const deactivateTeacherProfile = async (req: Request, res: Response) => {
             tx.update(ref, { isActive: false, updatedBy: req.user?.uid, updatedAt: now });
             if (data.authUid) tx.update(db.collection('userProfiles').doc(data.authUid), { isActive: false, updatedBy: req.user?.uid, updatedAt: now });
         });
-        if (data.authUid) await admin.auth().updateUser(data.authUid, { disabled: true });
+        if (data.authUid) {
+            try {
+                await admin.auth().updateUser(data.authUid, { disabled: true });
+            } catch (authError) {
+                await db.runTransaction(async (tx) => tx.update(ref, { isActive: true, updatedBy: req.user?.uid, updatedAt: admin.firestore.FieldValue.serverTimestamp() }));
+                if (data.authUid) await db.collection('userProfiles').doc(data.authUid).update({ isActive: true, updatedBy: req.user?.uid, updatedAt: admin.firestore.FieldValue.serverTimestamp() });
+                throw authError;
+            }
+            await writeIdentityAudit('IDENTITY_DEACTIVATED', req.user?.uid, data.authUid, { type: 'teacher', teacherId: req.params.teacherId });
+        }
         return res.status(200).send({ message: 'Professor inativado com sucesso.' });
     } catch (error) {
         console.error('Erro ao inativar professor:', error);
@@ -814,10 +890,10 @@ export const deleteUser = async (req: Request, res: Response) => {
         }
 
         const userProfile = userProfileSnap.data() as any;
-        const role = userProfile?.role;
+        const roles = Array.isArray(userProfile?.roles) ? userProfile.roles : [];
 
         // --- 0.1 Se for teacher, verificar dependências (turmas) ---
-        if (role === 'teacher') {
+        if (roles.includes('teacher') || userProfile?.role === 'teacher') {
             const classesSnap = await admin
                 .firestore()
                 .collection('classes')
@@ -833,17 +909,49 @@ export const deleteUser = async (req: Request, res: Response) => {
             }
         }
 
-        // --- 1. Deletar do Firebase Auth ---
-        await admin.auth().deleteUser(userId);
+        const db = admin.firestore();
+        const [teacherSnap, parentSnap, responsibleSnap] = await Promise.all([
+            db.collection('teachers').where('authUid', '==', userId).get(),
+            db.collection('parents').where('authUid', '==', userId).get(),
+            db.collection('financialResponsibles').where('authUid', '==', userId).get(),
+        ]);
+        const parentIds = parentSnap.docs.map((item) => item.id);
+        const responsibleIds = responsibleSnap.docs.map((item) => item.id);
+        const linkedStudents = (await db.collection('students').get()).docs.filter((student) => {
+            const data = student.data();
+            return parentIds.includes(data.parentOneId) || parentIds.includes(data.parentTwoId) || responsibleIds.includes(data.financialResponsibleId);
+        });
+        if (linkedStudents.length > 0) {
+            return res.status(409).send({ error: 'Não é possível excluir este usuário porque ele está vinculado a alunos. Inative o usuário ou remova os vínculos primeiro.' });
+        }
 
-        // --- 2. Deletar do Firestore ---
-        await userProfileRef.delete();
+        // Remove perfil e projeções em uma operação Firestore. Se o Auth
+        // falhar, todos os documentos são restaurados antes de responder.
+        const projectionDocs = [
+            ...teacherSnap.docs.map((item) => ({ ref: item.ref, data: item.data() })),
+            ...parentSnap.docs.map((item) => ({ ref: item.ref, data: item.data() })),
+            ...responsibleSnap.docs.map((item) => ({ ref: item.ref, data: item.data() })),
+            { ref: userProfileRef, data: userProfile },
+        ];
+        const deleteBatch = db.batch();
+        projectionDocs.forEach((item) => deleteBatch.delete(item.ref));
+        await deleteBatch.commit();
+        try {
+            await admin.auth().deleteUser(userId);
+        } catch (authError) {
+            const restoreBatch = db.batch();
+            projectionDocs.forEach((item) => restoreBatch.set(item.ref, item.data));
+            await restoreBatch.commit();
+            throw authError;
+        }
 
         console.log(`Usuário (UID: ${userId}) deletado com sucesso pelo admin (UID: ${adminUid}).`);
+        await writeIdentityAudit('IDENTITY_DELETED', adminUid, userId, { type: 'user' });
         return res.status(200).send({ message: 'Usuário deletado com sucesso.' });
 
     } catch (error: any) {
         console.error(`Erro ao deletar usuário ${req.params.userId}:`, error);
+        try { await writeIdentityAudit('IDENTITY_OPERATION_FAILED', req.user?.uid, req.params.userId, { operation: 'delete', error: error.message || String(error) }); } catch (auditError) { console.error('Falha ao registrar auditoria de erro:', auditError); }
 
         if (error.code === 'auth/user-not-found') {
             // Se não existe no Auth, tenta remover perfil
@@ -915,7 +1023,9 @@ export const getContractFile = async (req: Request, res: Response) => {
         const studentData = studentDoc.data()!;
         const userProfileRef = admin.firestore().collection('userProfiles').doc(requestingUser.uid);
         const userProfileDoc = await userProfileRef.get();
-        const userRole = userProfileDoc.data()?.role;
+        const userProfileData = userProfileDoc.data() || {};
+        const userRoles = Array.isArray(userProfileData.roles) ? userProfileData.roles : [];
+        const financialResponsibleIds = Array.isArray(userProfileData.financialResponsibleIds) ? userProfileData.financialResponsibleIds : [];
 
         // Contratos e valores são dados financeiros: pais que não são
         // responsáveis financeiros não podem acessá-los.
@@ -924,10 +1034,8 @@ export const getContractFile = async (req: Request, res: Response) => {
             : null;
         const responsibleData = responsibleDoc?.exists ? responsibleDoc.data() : null;
         const isAuthorized =
-            ['root', 'admin', 'editor'].includes(userRole) ||
-            responsibleData?.authUid === requestingUser.uid ||
-            // Compatibilidade com dados legados que usavam o UID como ID.
-            requestingUser.uid === studentData.financialResponsibleId;
+            userRoles.some((role: string) => ['root', 'admin', 'editor'].includes(role)) ||
+            userRoles.includes('financialResponsible') && financialResponsibleIds.includes(studentData.financialResponsibleId);
 
         if (!isAuthorized) {
             return res.status(403).send({ error: 'Você não tem permissão para visualizar este contrato.' });

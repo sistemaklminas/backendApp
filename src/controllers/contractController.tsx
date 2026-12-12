@@ -93,7 +93,7 @@ const logZapSignRuntime = (scope: 'contract' | 'addendum', id: string) => {
 };
 
 export const getZapSignIntegrationStatus = async (req: Request, res: Response) => {
-  if (!canManageContractsByRole(req.user?.role)) {
+  if (!(req.user?.roles || []).some((role) => canManageContractsByRole(role))) {
     return res.status(403).json({ error: 'Sem permissão para consultar a integração.' });
   }
 
@@ -140,7 +140,7 @@ const getResponsiblePhoneDigits = (responsible: any): string => {
 
 const getUserProfileByUid = async (uid: string) => {
   const docSnap = await db.collection('userProfiles').doc(uid).get();
-  return docSnap.exists ? docSnap.data() as { role?: string; document?: string } : null;
+  return docSnap.exists ? docSnap.data() as { role?: string; roles?: string[]; document?: string } : null;
 };
 
 const canManageContractsByRole = (role?: string) =>
@@ -149,15 +149,15 @@ const canManageContractsByRole = (role?: string) =>
 const canUserAccessResponsible = async (uid: string, financialResponsibleId: string): Promise<boolean> => {
   const profile = await getUserProfileByUid(uid);
   if (!profile) return false;
-  if (canManageContractsByRole(profile.role)) return true;
+  if ((profile.roles || []).some((role) => canManageContractsByRole(role))) return true;
 
-  if (profile.role !== 'user') return false;
+  if (!(profile.roles || []).includes('user') && !(profile.roles || []).includes('parent') && !(profile.roles || []).includes('financialResponsible')) return false;
   const responsibleSnap = await db.collection('financialResponsibles').doc(financialResponsibleId).get();
   if (!responsibleSnap.exists) return false;
-  const responsible = responsibleSnap.data() as { document?: string };
+  const responsible = responsibleSnap.data() as { document?: string; authUid?: string };
   const userDocument = String(profile.document || '').replace(/\D/g, '');
   const responsibleDocument = String(responsible.document || '').replace(/\D/g, '');
-  return Boolean(userDocument && responsibleDocument && userDocument === responsibleDocument);
+  return responsible.authUid === uid || Boolean(userDocument && responsibleDocument && userDocument === responsibleDocument);
 };
 
 const getSignedFileUrlFromZapSign = async (docToken: string): Promise<string | null> => {
@@ -467,8 +467,8 @@ const canSendSignatureRequest = async (
   if (!requesterUid) return false;
   const profile = await getUserProfileByUid(requesterUid);
   if (!profile) return false;
-  if (initiator === 'ADMIN') return canManageContractsByRole(profile.role);
-  if (initiator === 'PARENT' && profile.role === 'user') {
+  if (initiator === 'ADMIN') return (profile.roles || []).some((role) => canManageContractsByRole(role));
+  if (initiator === 'PARENT' && (profile.roles || []).some((role) => ['user', 'parent', 'financialResponsible'].includes(role))) {
     return canUserAccessResponsible(requesterUid, financialResponsibleId);
   }
   return false;

@@ -96,6 +96,7 @@ export const syncTeacherWithUserProfile = async (teacherId: string, teacherData:
             email,
             phone,
             role: 'teacher',
+            roles: ['teacher'],
             isActive: teacherData.isActive,
             createdBy: 'system_sync',
             updatedBy: 'system_sync',
