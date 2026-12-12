@@ -1,7 +1,7 @@
 // Em: backend/src/routes/userRoutes.ts
 
 import { Router } from 'express';
-import { clearPasswordClaim, createUser, deleteUser, getContractFile, updateUser } from '../controllers/userController';
+import { clearPasswordClaim, createUser, createTeacher, deactivateTeacherProfile, deleteUser, getContractFile, updateTeacherProfile, updateUser } from '../controllers/userController';
 import { requireAuth, requireRole } from '../middlewares/authMiddleware';
 
 const router = Router();
@@ -14,6 +14,10 @@ router.post('/users/create', requireAuth, requireRole(adminRoles), createUser);
 // Rota para ATUALIZAR um usuário específico
 // :userId é um parâmetro dinâmico na URL
 router.put('/users/:userId', requireAuth, requireRole(adminRoles), updateUser);
+
+router.post('/teachers', requireAuth, requireRole(adminRoles), createTeacher);
+router.put('/teachers/:teacherId', requireAuth, requireRole(adminRoles), updateTeacherProfile);
+router.post('/teachers/:teacherId/deactivate', requireAuth, requireRole(adminRoles), deactivateTeacherProfile);
 
 // Rota para DELETAR um usuário específico
 router.delete('/users/:userId', requireAuth, requireRole(adminRoles), deleteUser);

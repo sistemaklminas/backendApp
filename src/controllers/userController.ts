@@ -26,6 +26,43 @@ function toE164BR(phone?: string | { ddd?: string; number?: string }): string | 
     return `+55${digits}`;
 }
 
+function normalizeDocument(document?: string) {
+    return String(document || '').replace(/\D/g, '');
+}
+
+function normalizeEmail(email?: string) {
+    return String(email || '').trim().toLowerCase();
+}
+
+function isValidCpf(value?: string) {
+    const cpf = normalizeDocument(value);
+    if (cpf.length !== 11 || /^(\d)\1{10}$/.test(cpf)) return false;
+    let sum = 0;
+    for (let i = 0; i < 9; i++) sum += Number(cpf[i]) * (10 - i);
+    let digit = (sum * 10) % 11;
+    if (digit === 10) digit = 0;
+    if (digit !== Number(cpf[9])) return false;
+    sum = 0;
+    for (let i = 0; i < 10; i++) sum += Number(cpf[i]) * (11 - i);
+    digit = (sum * 10) % 11;
+    if (digit === 10) digit = 0;
+    return digit === Number(cpf[10]);
+}
+
+async function assertUniqueIdentity(document: string, email: string, exceptUid?: string, exceptTeacherId?: string) {
+    const db = admin.firestore();
+    const cpf = normalizeDocument(document);
+    if (!isValidCpf(cpf)) throw Object.assign(new Error('CPF_INVALID'), { code: 'CPF_INVALID' });
+    const profileCpf = await db.collection('userProfiles').where('document', '==', cpf).limit(2).get();
+    const profileEmail = await db.collection('userProfiles').where('email', '==', email).limit(2).get();
+    const teacherEmail = await db.collection('teachers').where('email', '==', email).limit(2).get();
+    const otherCpf = profileCpf.docs.find((d) => d.id !== exceptUid);
+    const otherEmail = profileEmail.docs.find((d) => d.id !== exceptUid);
+    const otherTeacherEmail = teacherEmail.docs.find((d) => d.id !== exceptTeacherId && d.data()?.authUid !== exceptUid);
+    if (otherCpf) throw Object.assign(new Error('CPF_DUPLICATE'), { code: 'CPF_DUPLICATE', owner: otherCpf.data()?.name });
+    if (otherEmail || otherTeacherEmail) throw Object.assign(new Error('EMAIL_DUPLICATE'), { code: 'EMAIL_DUPLICATE', owner: (otherEmail || otherTeacherEmail)?.data()?.name });
+}
+
 
 // --- 1. PAYLOAD ALINHADO COM SUA TIPAGEM ---
 // Este é o formato de dados que o frontend deve enviar.
@@ -172,6 +209,25 @@ export const createUser = async (req: Request, res: Response) => {
         const e164Phone = toE164BR(phone);
 
         const normalizedEmail = email.toLowerCase();
+        const normalizedDocument = normalizeDocument(document);
+
+        // CPF é a identidade estável da pessoa. E-mail identifica a conta,
+        // mas não deve permitir que a mesma pessoa ganhe outra conta.
+        if (['admin', 'editor', 'coordinator', 'teacher', 'user'].includes(role)) {
+            if (normalizedDocument.length !== 11) {
+                return res.status(400).send({ error: 'CPF obrigatório para este cargo.' });
+            }
+            const duplicateDocument = await admin.firestore()
+                .collection('userProfiles')
+                .where('document', 'in', [normalizedDocument, document])
+                .limit(1).get();
+            if (!duplicateDocument.empty) {
+                const existing = duplicateDocument.docs[0];
+                if (existing.id !== req.body.userId) {
+                    return res.status(409).send({ error: 'Já existe uma conta administrativa com este CPF.', userId: existing.id });
+                }
+            }
+        }
 
         if (role === 'teacher') {
             const existingTeacherSnap = await admin.firestore()
@@ -190,13 +246,17 @@ export const createUser = async (req: Request, res: Response) => {
             }
         }
 
-        // --- Criar usuário no Firebase Auth ---
-        const userRecord = await admin.auth().createUser({
-            email: normalizedEmail,
-            password,
-            displayName: name,
-            ...(e164Phone ? { phoneNumber: e164Phone } : {}), // se undefined, ignora
-        });
+        // Reaproveita a conta Auth existente. Isso permite que uma pessoa
+        // já cadastrada como pai/responsável também receba um perfil admin,
+        // sem criar um segundo UID.
+        let userRecord;
+        try {
+            userRecord = await admin.auth().getUserByEmail(normalizedEmail);
+            await admin.auth().updateUser(userRecord.uid, { displayName: name, ...(e164Phone ? { phoneNumber: e164Phone } : {}) });
+        } catch (error: any) {
+            if (error.code !== 'auth/user-not-found') throw error;
+            userRecord = await admin.auth().createUser({ email: normalizedEmail, password, displayName: name, ...(e164Phone ? { phoneNumber: e164Phone } : {}) });
+        }
 
         const uid = userRecord.uid;
 
@@ -210,7 +270,7 @@ export const createUser = async (req: Request, res: Response) => {
             email: normalizedEmail,
             role,
             phone: e164Phone || phone || null,
-            document: document || null,
+            document: normalizedDocument || null,
             photoUrl: null,
             isActive: true,
 
@@ -220,7 +280,7 @@ export const createUser = async (req: Request, res: Response) => {
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         };
 
-        await userProfileRef.set(userProfileData);
+        await userProfileRef.set(userProfileData, { merge: true });
 
         // --- Se for teacher, criar ou vincular teacher profile ---
         if (role === 'teacher') {
@@ -278,32 +338,31 @@ export const createUser = async (req: Request, res: Response) => {
             mustChangePassword: true,
         });
 
-        if (role === 'user') {
-            if (document) {
-                const responsiblesSnap = await admin.firestore()
-                    .collection('financialResponsibles')
-                    .where('document', '==', document)
-                    .limit(1)
-                    .get();
-                if (!responsiblesSnap.empty) {
-                    const responsibleDoc = responsiblesSnap.docs[0];
+        {
+            if (document || normalizedEmail) {
+                const digits = String(document).replace(/\D/g, '');
+                const masked = digits.length === 11
+                    ? `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`
+                    : String(document);
+                const [numericSnap, maskedSnap, emailResponsibleSnap, parentSnap] = await Promise.all([
+                    digits ? admin.firestore().collection('financialResponsibles').where('document', '==', digits).limit(1).get() : Promise.resolve({ docs: [] } as any),
+                    digits ? admin.firestore().collection('financialResponsibles').where('document', '==', masked).limit(1).get() : Promise.resolve({ docs: [] } as any),
+                    admin.firestore().collection('financialResponsibles').where('email', '==', normalizedEmail).limit(1).get(),
+                    admin.firestore().collection('parents').where('email', '==', normalizedEmail).limit(1).get(),
+                ]);
+                const responsibleDoc = numericSnap.docs[0] || maskedSnap.docs[0] || emailResponsibleSnap.docs[0];
+                if (responsibleDoc) {
                     const responsibleData = responsibleDoc.data() as { authUid?: string };
                     if (!responsibleData.authUid || responsibleData.authUid === uid) {
                         await responsibleDoc.ref.update({ authUid: uid });
                     }
-                } else {
-                    const parentsSnap = await admin.firestore()
-                        .collection('parents')
-                        .where('email', '==', normalizedEmail)
-                        .limit(1)
-                        .get();
-                    if (!parentsSnap.empty) {
-                        const parentDoc = parentsSnap.docs[0];
+                }
+                if (!parentSnap.empty) {
+                        const parentDoc = parentSnap.docs[0];
                         const parentData = parentDoc.data() as { authUid?: string };
                         if (!parentData.authUid || parentData.authUid === uid) {
                             await parentDoc.ref.update({ authUid: uid });
                         }
-                    }
                 }
             }
         }
@@ -415,6 +474,14 @@ export const updateUser = async (req: Request, res: Response) => {
         const existingProfile = userProfileSnap.data() as any;
         const previousRole = existingProfile?.role as string | undefined;
 
+        if (data.document || data.email) {
+            const finalDocument = normalizeDocument(data.document ?? existingProfile.document);
+            const finalEmail = normalizeEmail(data.email ?? existingProfile.email);
+            await assertUniqueIdentity(finalDocument, finalEmail, userId);
+            data.document = finalDocument;
+            data.email = finalEmail;
+        }
+
         // --- 1. Atualizar Firebase Auth ---
         const authUpdatePayload: admin.auth.UpdateRequest = {};
         if (data.email) authUpdatePayload.email = data.email;
@@ -453,10 +520,14 @@ export const updateUser = async (req: Request, res: Response) => {
         const finalName = (data.name ?? existingProfile.name) as string | undefined;
         const finalEmail = (data.email ?? existingProfile.email) as string | undefined;
         const finalPhone = (data.phone ?? existingProfile.phone) as string | undefined;
+        const finalDocument = normalizeDocument(data.document ?? existingProfile.document);
         const finalIsActive =
             typeof data.isActive === 'boolean' ? data.isActive : (existingProfile.isActive as boolean | undefined);
 
-        const teacherRef = admin.firestore().collection('teachers').doc(userId);
+        const teacherMatches = await admin.firestore().collection('teachers').where('authUid', '==', userId).limit(1).get();
+        const teacherRef = teacherMatches.empty
+            ? admin.firestore().collection('teachers').doc(userId)
+            : teacherMatches.docs[0].ref;
 
         if (finalRole === 'teacher') {
             // Teacher exige email/phone/name
@@ -492,6 +563,7 @@ export const updateUser = async (req: Request, res: Response) => {
                     name: finalName,
                     email: finalEmail,
                     phone: finalPhone,
+                    document: finalDocument,
                     authUid: userId,
                     isActive: typeof finalIsActive === 'boolean' ? finalIsActive : true,
 
@@ -506,6 +578,7 @@ export const updateUser = async (req: Request, res: Response) => {
                     name: finalName,
                     email: finalEmail,
                     phone: finalPhone,
+                    document: finalDocument,
                     authUid: userId,
                     // Mantém sincronizado com userProfiles, se vier
                     ...(typeof finalIsActive === 'boolean' ? { isActive: finalIsActive } : {}),
@@ -573,6 +646,112 @@ export const updateUser = async (req: Request, res: Response) => {
         }
 
         return res.status(500).send({ error: 'Ocorreu um erro interno no servidor.' });
+    }
+};
+
+// Fluxo único de professores. O ID antigo do documento teachers é preservado;
+// authUid é a chave de vínculo com userProfiles/Auth.
+export const createTeacher = async (req: Request, res: Response) => {
+    try {
+        const { name, email, phone, document } = req.body as { name?: string; email?: string; phone?: string; document?: string };
+        const adminUid = req.user?.uid;
+        const normalizedEmail = normalizeEmail(email);
+        const normalizedPhone = String(phone || '').replace(/\D/g, '');
+        if (!name || !normalizedEmail || !normalizedPhone || !document) return res.status(400).send({ error: 'Nome, e-mail, telefone e CPF são obrigatórios.' });
+        const e164Phone = toE164BR(normalizedPhone);
+        if (!e164Phone) return res.status(400).send({ error: 'Telefone inválido.' });
+        await assertUniqueIdentity(document, normalizedEmail);
+        const authUser = await admin.auth().createUser({ email: normalizedEmail, password: 'kl2026_123456', displayName: name, phoneNumber: e164Phone });
+        await admin.auth().setCustomUserClaims(authUser.uid, { mustChangePassword: true });
+        const db = admin.firestore();
+        const profileRef = db.collection('userProfiles').doc(authUser.uid);
+        const teacherRef = db.collection('teachers').doc();
+        const counterRef = db.collection('counters').doc('userProfiles');
+        const teacherCounterRef = db.collection('counters').doc('teacherProfiles');
+        const result = await db.runTransaction(async (tx) => {
+            const [counter, teacherCounter] = await Promise.all([tx.get(counterRef), tx.get(teacherCounterRef)]);
+            const publicId = (counter.data()?.lastId || 0) + 1;
+            const teacherPublicId = (teacherCounter.data()?.lastId || 0) + 1;
+            tx.set(counterRef, { lastId: publicId }, { merge: true });
+            tx.set(teacherCounterRef, { lastId: teacherPublicId }, { merge: true });
+            const now = admin.firestore.FieldValue.serverTimestamp();
+            tx.set(profileRef, { id: authUser.uid, publicId, name, email: normalizedEmail, phone: normalizedPhone, document: normalizeDocument(document), role: 'teacher', isActive: true, createdBy: adminUid, updatedBy: adminUid, createdAt: now, updatedAt: now });
+            tx.set(teacherRef, { id: teacherRef.id, publicId: teacherPublicId, name, email: normalizedEmail, phone: normalizedPhone, document: normalizeDocument(document), authUid: authUser.uid, isActive: true, createdBy: adminUid, updatedBy: adminUid, createdAt: now, updatedAt: now });
+            return { uid: authUser.uid, teacherId: teacherRef.id };
+        });
+        return res.status(201).send(result);
+    } catch (error: any) {
+        if (error.code === 'CPF_INVALID') return res.status(400).send({ error: 'CPF inválido.' });
+        if (error.code === 'CPF_DUPLICATE') return res.status(409).send({ error: `CPF já pertence a ${error.owner || 'outro usuário'}.` });
+        if (error.code === 'EMAIL_DUPLICATE' || error.code === 'auth/email-already-exists') return res.status(409).send({ error: `E-mail já pertence a ${error.owner || 'outro usuário'}.` });
+        console.error('Erro ao criar professor:', error);
+        return res.status(500).send({ error: 'Não foi possível criar o professor.' });
+    }
+};
+
+export const updateTeacherProfile = async (req: Request, res: Response) => {
+    try {
+        const { teacherId } = req.params;
+        const { name, email, phone, document } = req.body as { name?: string; email?: string; phone?: string; document?: string };
+        const adminUid = req.user?.uid;
+        const db = admin.firestore();
+        const teacherRef = db.collection('teachers').doc(teacherId);
+        const teacherSnap = await teacherRef.get();
+        if (!teacherSnap.exists) return res.status(404).send({ error: 'Professor não encontrado.' });
+        const current = teacherSnap.data() as any;
+        if (current.name === 'A DEFINIR') return res.status(400).send({ error: 'O professor A DEFINIR não possui login e não pode ser editado neste fluxo.' });
+        const uid = current.authUid;
+        if (!uid) return res.status(409).send({ error: 'Professor sem perfil de usuário vinculado. Faça a migração antes de editar.' });
+        const finalName = name || current.name;
+        const finalEmail = normalizeEmail(email || current.email);
+        const finalPhone = String(phone || current.phone || '').replace(/\D/g, '');
+        const finalDocument = normalizeDocument(document || current.document);
+        await assertUniqueIdentity(finalDocument, finalEmail, uid, teacherId);
+        const authBefore = await admin.auth().getUser(uid);
+        const e164Phone = toE164BR(finalPhone);
+        if (!e164Phone) return res.status(400).send({ error: 'Telefone inválido.' });
+        await admin.auth().updateUser(uid, { email: finalEmail, displayName: finalName, phoneNumber: e164Phone });
+        try {
+            await db.runTransaction(async (tx) => {
+                const profileRef = db.collection('userProfiles').doc(uid);
+                const now = admin.firestore.FieldValue.serverTimestamp();
+                tx.update(profileRef, { name: finalName, email: finalEmail, phone: finalPhone, document: finalDocument, updatedBy: adminUid, updatedAt: now });
+                tx.update(teacherRef, { name: finalName, email: finalEmail, phone: finalPhone, document: finalDocument, authUid: uid, updatedBy: adminUid, updatedAt: now });
+            });
+        } catch (error) {
+            await admin.auth().updateUser(uid, { email: authBefore.email, displayName: authBefore.displayName, ...(authBefore.phoneNumber ? { phoneNumber: authBefore.phoneNumber } : {}) });
+            throw error;
+        }
+        return res.status(200).send({ message: 'Professor atualizado com sucesso.' });
+    } catch (error: any) {
+        if (error.code === 'CPF_INVALID') return res.status(400).send({ error: 'CPF inválido.' });
+        if (error.code === 'CPF_DUPLICATE') return res.status(409).send({ error: `CPF já pertence a ${error.owner || 'outro usuário'}.` });
+        if (error.code === 'EMAIL_DUPLICATE' || error.code === 'auth/email-already-exists') return res.status(409).send({ error: `E-mail já pertence a ${error.owner || 'outro usuário'}.` });
+        console.error('Erro ao atualizar professor:', error);
+        return res.status(500).send({ error: error.message || 'Não foi possível atualizar o professor.' });
+    }
+};
+
+export const deactivateTeacherProfile = async (req: Request, res: Response) => {
+    try {
+        const db = admin.firestore();
+        const ref = db.collection('teachers').doc(req.params.teacherId);
+        const snap = await ref.get();
+        if (!snap.exists) return res.status(404).send({ error: 'Professor não encontrado.' });
+        const data = snap.data() as any;
+        if (data.name === 'A DEFINIR') return res.status(400).send({ error: 'O professor A DEFINIR não pode ser inativado.' });
+        const activeClass = await db.collection('classes').where('teacherId', '==', req.params.teacherId).where('isActive', '==', true).limit(1).get();
+        if (!activeClass.empty) return res.status(409).send({ error: 'Não é possível inativar professor alocado em turma ativa.' });
+        const now = admin.firestore.FieldValue.serverTimestamp();
+        await db.runTransaction(async (tx) => {
+            tx.update(ref, { isActive: false, updatedBy: req.user?.uid, updatedAt: now });
+            if (data.authUid) tx.update(db.collection('userProfiles').doc(data.authUid), { isActive: false, updatedBy: req.user?.uid, updatedAt: now });
+        });
+        if (data.authUid) await admin.auth().updateUser(data.authUid, { disabled: true });
+        return res.status(200).send({ message: 'Professor inativado com sucesso.' });
+    } catch (error) {
+        console.error('Erro ao inativar professor:', error);
+        return res.status(500).send({ error: 'Não foi possível inativar o professor.' });
     }
 };
 
