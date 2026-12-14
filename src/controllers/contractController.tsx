@@ -921,6 +921,10 @@ const createZapSignDocumentFromUploadedPdf = async ({
 };
 
 export const uploadSignedContractFile = async (req: Request, res: Response) => {
+  // Assinaturas manuais/uploads foram removidos do produto. Contratos devem
+  // nascer e ser assinados exclusivamente na ZapSign.
+  return res.status(410).json({ error: 'Upload de contrato assinado desativado. Use exclusivamente a ZapSign.' });
+  /* legacy implementation retained below for historical reference
   const { contractId } = req.body;
   const file = (req as any).file as Express.Multer.File | undefined;
   const requesterUid = req.user?.uid;
@@ -1011,9 +1015,14 @@ export const uploadSignedContractFile = async (req: Request, res: Response) => {
     console.error('Erro no upload assinado de contrato:', error.response?.data || error.message);
     return res.status(500).json({ error: 'Falha ao enviar arquivo assinado do contrato.' });
   }
+  */
 };
 
 export const uploadSignedAddendumFile = async (req: Request, res: Response) => {
+  // Assinaturas manuais/uploads foram removidos do produto. Aditivos devem
+  // nascer e ser assinados exclusivamente na ZapSign.
+  return res.status(410).json({ error: 'Upload de aditivo assinado desativado. Use exclusivamente a ZapSign.' });
+  /* legacy implementation retained below for historical reference
   const { addendumId } = req.body;
   const file = (req as any).file as Express.Multer.File | undefined;
   const requesterUid = req.user?.uid;
@@ -1104,6 +1113,7 @@ export const uploadSignedAddendumFile = async (req: Request, res: Response) => {
     console.error('Erro no upload assinado de aditivo:', error.response?.data || error.message);
     return res.status(500).json({ error: 'Falha ao enviar arquivo assinado do aditivo.' });
   }
+  */
 };
 
 export const getContractSignedFile = async (req: Request, res: Response) => {
