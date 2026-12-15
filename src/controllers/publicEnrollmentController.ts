@@ -6,7 +6,7 @@ const db = admin.firestore();
 
 const normalizeEmail = (value: unknown) => String(value || '').trim().toLowerCase();
 
-async function getOrCreateUser(email: string, name: string, document?: string) {
+async function getOrCreateUser(email: string, name: string, document?: string, links?: { parentIds?: string[]; financialResponsibleIds?: string[] }) {
   let authUser: admin.auth.UserRecord;
   try {
     authUser = await admin.auth().getUserByEmail(email);
@@ -27,6 +27,9 @@ async function getOrCreateUser(email: string, name: string, document?: string) {
     email,
     document: document || null,
     ...(profileSnap.exists ? {} : { role: 'user', roles: ['user'], isActive: true, createdAt: admin.firestore.FieldValue.serverTimestamp(), createdBy: 'public-enrollment' }),
+    roles: admin.firestore.FieldValue.arrayUnion('user', ...(links?.parentIds?.length ? ['parent'] : []), ...(links?.financialResponsibleIds?.length ? ['financialResponsible'] : [])),
+    ...(links?.parentIds?.length ? { parentIds: admin.firestore.FieldValue.arrayUnion(...links.parentIds) } : {}),
+    ...(links?.financialResponsibleIds?.length ? { financialResponsibleIds: admin.firestore.FieldValue.arrayUnion(...links.financialResponsibleIds) } : {}),
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     updatedBy: 'public-enrollment',
   }, { merge: true });
@@ -49,7 +52,7 @@ export const provisionPublicEnrollmentUsers = async (req: Request, res: Response
     if (!responsibleSnap.exists) return res.status(422).json({ error: 'Responsável financeiro não encontrado.' });
     const responsible = responsibleSnap.data()!;
 
-    const parentIds = [student.parentOneId, student.parentTwoId].filter(Boolean) as string[];
+    const parentIds = [...new Set([student.parentOneId, student.parentTwoId].filter(Boolean) as string[])];
     const parentSnaps = await Promise.all(parentIds.map((id) => db.collection('parents').doc(id).get()));
     const people = [
       { email: normalizeEmail(responsible.email), name: String(responsible.name || ''), document: responsible.document, collection: 'financialResponsibles', id: student.financialResponsibleId },
@@ -57,10 +60,15 @@ export const provisionPublicEnrollmentUsers = async (req: Request, res: Response
         const data = snap.data()!;
         return { email: normalizeEmail(data.email), name: String(data.name || ''), document: undefined, collection: 'parents', id: snap.id };
       }),
-    ].filter((person) => person.email);
+    ];
+    const missingEmail = people.filter((person) => !person.email).map((person) => `${person.collection}/${person.id}`);
+    if (missingEmail.length) {
+      return res.status(422).json({ error: `Não é possível criar os acessos: e-mail ausente em ${missingEmail.join(', ')}.` });
+    }
+    const normalizedPeople = people.filter((person) => person.email);
 
-    const peopleByEmail = new Map<string, typeof people>();
-    for (const person of people) {
+    const peopleByEmail = new Map<string, typeof normalizedPeople>();
+    for (const person of normalizedPeople) {
       const group = peopleByEmail.get(person.email) || [];
       group.push(person);
       peopleByEmail.set(person.email, group);
@@ -68,7 +76,10 @@ export const provisionPublicEnrollmentUsers = async (req: Request, res: Response
     const accounts = [];
     for (const [email, group] of peopleByEmail) {
       const person = group[0];
-      const uid = await getOrCreateUser(email, person.name, person.document);
+      const uid = await getOrCreateUser(email, person.name, person.document, {
+        parentIds: group.filter((item) => item.collection === 'parents').map((item) => item.id),
+        financialResponsibleIds: group.filter((item) => item.collection === 'financialResponsibles').map((item) => item.id),
+      });
       for (const linkedPerson of group) {
         await db.collection(linkedPerson.collection).doc(linkedPerson.id).set({
           authUid: uid,
